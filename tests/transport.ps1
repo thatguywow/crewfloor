@@ -8,6 +8,7 @@ $idle=$null
 try {
   $fixture=Join-Path $box 'office.ps1'
   foreach ($pattern in '*.ps1','*.html','*.cjs') { Copy-Item "$root\$pattern" -Destination $box }
+  Copy-Item -LiteralPath "$root\ui" -Destination $box -Recurse
   $script=[IO.File]::ReadAllText($fixture).Replace('Join-Path $HOME ','Join-Path $PSScriptRoot ')
   $script=$script.Replace('$env:CODEX_HOME','($null)').Replace('$env:CLAUDE_CONFIG_DIR','($null)')
   $script=$script.Replace('$agents = @(Get-Agents)','if (Test-Path "$PSScriptRoot\fault") { throw "fixture sensitive detail" }; $agents = @(Get-Agents)')
@@ -29,6 +30,17 @@ try {
   $issues=0
   $html=(Invoke-WebRequest -UseBasicParsing "$base/").Content
   if ($html -match 'const TOKEN = ''[a-f0-9]{32}''') { $issues++;Write-Host 'FAIL secret returned in HTML' }
+  . (Join-Path $box 'ui-assets.ps1')
+  $refs = @([regex]::Matches($html,'(?:src|href)="(ui/[^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+  if (($refs -join ',') -cne ($officeAssets -join ',')) {throw 'UI asset manifest and page disagree'}
+  foreach ($asset in $refs) {
+    $reply=Invoke-WebRequest -UseBasicParsing "$base/$asset"
+    $mime=if ($asset.EndsWith('.css')) { 'text/css' } else { 'text/javascript' }
+    if ($reply.Headers['Content-Type'] -notlike "$mime*" -or $reply.Content -cne [IO.File]::ReadAllText((Join-Path $root $asset))) { throw "Bad asset: $asset" }
+  }
+  $code=200
+  try { $null=Invoke-RestMethod "$base/ui/office.ps1" } catch { $code=[int]$_.Exception.Response.StatusCode }
+  if ($code -ne 404) {throw 'Only manifest files should be served'}
   $code=200
   try { $null=Invoke-RestMethod "$base/unknown" } catch { $code=[int]$_.Exception.Response.StatusCode }
   if ($code -ne 404) { throw 'Unknown path should not return the control page' }

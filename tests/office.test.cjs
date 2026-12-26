@@ -2,7 +2,12 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const html = fs.readFileSync(require.resolve('../index.html'), 'utf8');
-const script = html.split('<script>')[1].split('</script>')[0];
+const scripts = Array.from(html.matchAll(/<script src="(ui\/[a-z-]+\.js)"><\/script>/g), m => m[1]);
+const script = scripts.map(name => {
+  const src = fs.readFileSync(require.resolve('../'+name), 'utf8');
+  new vm.Script(src, {filename:name});
+  return src;
+}).join('\n');
 new vm.Script(script);
 function part(from, to) {
   const i = script.indexOf(from), j = script.indexOf(to, i);

@@ -11,6 +11,7 @@ $version = '2.7.1'
 $startedAt = [DateTime]::UtcNow
 $url = "http://127.0.0.1:$Port/"
 $page = Join-Path $PSScriptRoot 'index.html'
+. (Join-Path $PSScriptRoot 'ui-assets.ps1')
 $claude = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $codex = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 $state = Join-Path $HOME '.agent-office'
@@ -1040,6 +1041,9 @@ try {
 
       if ($req.headers['host'] -notin "127.0.0.1:$Port","localhost:$Port") {
         $status = 403; $statusText = 'Forbidden'; $body = '{}'
+      } elseif ($req.method -eq 'GET' -and $path.StartsWith('/') -and $path.Substring(1) -cin $officeAssets) {
+        $type = if ($path.EndsWith('.css')) { 'text/css; charset=utf-8' } else { 'text/javascript; charset=utf-8' }
+        $body = [IO.File]::ReadAllText((Join-Path $officeRoot $path.Substring(1)), [Text.Encoding]::UTF8)
       } elseif ($path -eq '/favicon.ico') {
         $status = 204; $statusText = 'No Content'; $type = $null
       } elseif ($path -eq '/health') {
