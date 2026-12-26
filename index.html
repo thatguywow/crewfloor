@@ -85,6 +85,9 @@
     <small id="treeNote" hidden>Choose a repository root. Creates a sibling folder and office/ branch from HEAD. Uncommitted files stay behind. The branch and folder remain after the agent finishes.</small>
     <label style="font-size:12px;color:var(--ink)"><input id="hBrief" type="checkbox" style="width:auto"> Lightweight task</label>
     <small id="briefNote" hidden>Requests a focused change and a short answer. Codex also uses low effort. Normal permissions and provider usage still apply.</small>
+    <label for="hLimit">Stop after</label>
+    <select id="hLimit"></select>
+    <small id="limitNote" hidden>Timed runs also stop when the Crewfloor server exits. Files already edited stay on disk.</small>
     <label for="hTask">First task</label>
     <textarea id="hTask" rows="2" placeholder="Describe what this agent should build or fix..."></textarea>
     <small id="editWarning" hidden>Claude hires use acceptEdits. File edits can proceed without asking. Use an isolated worktree to protect your current checkout.</small>

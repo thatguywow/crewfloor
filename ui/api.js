@@ -136,13 +136,28 @@ $$('[data-do]').forEach(e => e.onclick = () => act(e.dataset.do));
 $('#wsFolder').onclick = async () => { if (sel) toast(await cmd({id:sel, action:'openFolder'})); };
 $('#wsTerm').onclick = async () => { if (sel) toast(await cmd({id:sel, action:'openTerminal'})); };
 $('#wsDiff').onclick = () => showGitDiff(sel);
+let diffRequest=0;
 async function showGitDiff(id) {
   if (!id) return;
-  const res = await cmdRaw({id, action:'gitDiff'});
+  const request = ++diffRequest, inDemo = demo;
+  const modal = $('#diffModal'), content = $('#diffContent');
+  const current = () => request===diffRequest && inDemo===demo && !modal.hidden;
+  $('#diffTitle').textContent = 'Git Diff';
+  content.textContent = 'Reading staged and unstaged changes…';
+  content.scrollTop = 0;
+  modal.hidden = false;
+  const deadline = Date.now()+18000;
+  let res = await cmdRaw({id, action:'gitDiff'});
+  while (res.pending && current()) {
+    if (Date.now() >= deadline) { res={message:'Diff preview timed out. Try again.'}; break; }
+    await new Promise(resolve=>setTimeout(resolve,300));
+    if (!current()) return;
+    res = await cmdRaw({action:'diffResult',key:res.key});
+  }
+  if (!current()) return;
   $('#diffTitle').textContent = `Git Diff${res.branch ? ' · ' + res.branch : ''}`;
   $('#diffContent').innerHTML = res.diff ? renderDiffHtml(res.diff) : `<div class="diff-line">${esc(res.message || 'No diff available.')}</div>`;
-  $('#diffModal').hidden = false;
-};
+}
 $('#diffClose').onclick = () => { $('#diffModal').hidden = true; };
 $('#diffModal').onclick = e => { if (e.target.id == 'diffModal') $('#diffModal').hidden = true; };
 

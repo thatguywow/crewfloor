@@ -52,6 +52,7 @@ async function poll() {
 
 $('#demo').onclick = () => {
   demo = !demo;
+  ++diffRequest; $('#hLimit').value='0'; $('#hLimit').disabled=demo; $('#limitNote').hidden=true;
   history.replaceState(null,'',location.pathname+(demo?'#demo':''));
   shifts.length=0; lastKinds.clear(); firstSeen.clear(); shiftVersion++;
   previousLaunches=null;

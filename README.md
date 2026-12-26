@@ -130,6 +130,14 @@ Open **Review** for idle sessions, tool errors, overlaps, launches and reports a
 
 The inbox tracks child processes and matches worker transcript IDs when available. An exit code of zero means the process exited normally. Check the result yourself. Error hints use predefined messages to avoid exposing raw logs. Launches and reports are kept in server memory, up to 30 recent completed entries alongside active jobs. Report display is capped at 64 KiB. Restarting the office loses the in-memory history and detaches ongoing launches. Temporary prompt and output files under `~/.agent-office` are normally removed after exit. An interrupted server can leave files behind.
 
+## Run controls
+
+**Hire** and **Review** offer an optional timer from 5 minutes to 4 hours. The default is unlimited. Under **Review → Launches & reports**, **Stop run** asks for confirmation before stopping that run and its child processes. Only new hires and reviews started by this server are eligible. External sessions, resumed sessions and local helpers have no stop button.
+
+A timed run stops if the server exits. Closing a browser tab leaves the server running. The server checks deadlines every few seconds and allows a short grace period before forcing a stop. A stop can interrupt a write. Check the working tree afterwards. Earlier changes and usage remain.
+
+**Git Diff** loads in the background. Two previews can run at once. Each has a 10-second deadline and shows up to 16,000 characters of staged and unstaged changes combined. Closing the preview dismisses it. Results expire from server memory after one minute.
+
 ## Connection checks and tray
 
 Hooks are optional for viewing work, checking a folder or running automatic verification. Trust allows a local PowerShell script to receive tool details with your user permissions. Review the script and command before granting trust. In the Codex desktop app, look for **Settings → Hooks** or **Review hooks** if available. In the interactive CLI, use `/hooks`.
@@ -187,11 +195,17 @@ State and persistent metadata (remembered projects, nicknames, server log) live 
 - `GET /health` — Server version, uptime, CLI status
 - `POST /cmd` — Token-protected actions (`allow`, `deny`, `msg`, `hire`, `resume`, `broadcast`, `rename`, `fire`, `dismiss`, `saveRules`, `viewHookConfig`, `openFolder`, `openTerminal`, `gitDiff`, `sessionPass`, `review`, `localCheck`, `workflow`)
 
+## Interface layout
+
+Edit markup in `index.html` and styling in `ui/styles.css`. Browser scripts in `ui/` run in page order and share a scope. The scene and input files handle the floor and camera. API, panels and render handle commands, forms and dashboard updates. Demo and start provide fixture data and startup. When adding an asset, update both the page and `ui-assets.ps1`. The installer and server use that list. No bundler is required.
+
 ## Development checks
 
 ```powershell
 node tests/office.test.cjs
 node tests/desktop.test.cjs
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/launches.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/git-jobs.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/verification.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/review.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/transport.ps1

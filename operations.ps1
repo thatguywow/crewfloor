@@ -138,6 +138,7 @@ function Start-LocalCheck($q,$scopePaths=@()) {
 }
 
 function Start-OfficeReview($a,$q) {
+  if (!(Test-LaunchLimit $q.timeoutMinutes)) { return @{ok=$false;message='Choose a whole number of minutes from 0 to 240.'} }
   if ($q.source -notin 'claude','codex' -or $q.mode -notin 'fresh','informed' -or !$a.cwd) {
     return @{ok=$false;message='Select a provider, folder and review mode.'}
   }
@@ -151,7 +152,7 @@ function Start-OfficeReview($a,$q) {
   $brief = $q.brief -is [bool] -and $q.brief
   if ($brief) { $text += [Environment]::NewLine + 'Focus on the specified criteria. Limit inspection to three relevant files and report at most three confirmed findings in 160 words total.' }
   $before=Get-OfficeInventory $a.cwd
-  $err = Run $q.source $a.cwd $null $text '' $q.mode $a.id $brief
+  $err = Run $q.source $a.cwd $null $text '' $q.mode $a.id $brief $q.timeoutMinutes
   if ($err) { return @{ok=$false;message=$err} }
   $launches[0].before = $before
   $launches[0].view.criteria = "$($q.criteria)"
@@ -170,15 +171,183 @@ function Get-LaunchHint($stderr) {
   return 'Check the CLI installation and run it manually for details.'
 }
 
-function Add-Launch($process,$path,$source,$cwd,$session,$mode,$target) {
+function Test-LaunchLimit($minutes) {
+  return ($null -eq $minutes -or (($minutes -is [int] -or $minutes -is [long]) -and $minutes -ge 0 -and $minutes -le 240))
+}
+
+# Start suspended so even a fast CLI shim cannot spawn a child outside its job.
+# An unnamed kernel job is the only cancellation authority. Never reconstruct
+# ownership from a transcript, a PID, or the public launch view.
+function Initialize-LaunchJob {
+  if ('Crewfloor.LaunchJob' -as [type]) { return }
+  Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace Crewfloor {
+  public sealed class LaunchJob : IDisposable {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Startup {
+      public int size;
+      public IntPtr reserved, desktop, title;
+      public int x, y, width, height, cols, rows, fill, flags;
+      public short show, reservedSize;
+      public IntPtr reservedData, stdin, stdout, stderr;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Created { public IntPtr process, thread; public int id, threadId; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Accounting {
+      public long userTime, kernelTime, periodUser, periodKernel;
+      public uint faults, total, active, terminated;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Limits {
+      public long processTime, jobTime;
+      public uint flags;
+      public UIntPtr minSet, maxSet;
+      public uint processes;
+      public UIntPtr affinity;
+      public uint priority, scheduling;
+      public ulong read, write, other, readBytes, writeBytes, otherBytes;
+      public UIntPtr processMemory, jobMemory, peakProcess, peakJob;
+    }
+    [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)]
+    static extern bool CreateProcess(string app, StringBuilder cmd, IntPtr pa, IntPtr ta,
+      bool inherit, uint flags, IntPtr env, string cwd, ref Startup startup, out Created created);
+    [DllImport("kernel32", SetLastError=true)]
+    static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32", SetLastError=true)]
+    static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref Limits limits, int size);
+    [DllImport("kernel32", SetLastError=true)]
+    static extern bool QueryInformationJobObject(SafeFileHandle job, int kind, out Accounting data, int size, IntPtr length);
+    [DllImport("kernel32", SetLastError=true)]
+    static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+    [DllImport("kernel32", SetLastError=true)]
+    static extern bool TerminateJobObject(SafeFileHandle job, uint code);
+    [DllImport("kernel32", SetLastError=true)]
+    static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32")] static extern bool TerminateProcess(IntPtr process, uint code);
+    [DllImport("kernel32")] static extern bool CloseHandle(IntPtr handle);
+
+    readonly SafeFileHandle job = CreateJobObject(IntPtr.Zero, null);
+    public Process Root { get; private set; }
+    public bool Active {
+      get {
+        Accounting data;
+        if (!QueryInformationJobObject(job, 1, out data, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero))
+          throw new Win32Exception();
+        return data.active != 0;
+      }
+    }
+    public void StopOnClose() {
+      var limits = new Limits { flags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+      if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits))) throw new Win32Exception();
+    }
+    public void Terminate() {
+      if (!TerminateJobObject(job, 1)) throw new Win32Exception();
+    }
+    public void Dispose() { job.Dispose(); }
+
+    public LaunchJob(string exe, string args, string path, string cwd, bool limited) {
+      var child = new Created();
+      try {
+        if (job.IsInvalid) throw new Win32Exception();
+        if (limited) StopOnClose();
+        var share = FileShare.Read | FileShare.Inheritable;
+        using (var input = File.Open(path, FileMode.Open, FileAccess.Read, share))
+        using (var output = File.Open(path+".out", FileMode.CreateNew, FileAccess.Write, share))
+        using (var error = File.Open(path+".err", FileMode.CreateNew, FileAccess.Write, share)) {
+          var info = new Startup {
+            size = Marshal.SizeOf(typeof(Startup)), flags = 0x100, // STARTF_USESTDHANDLES
+            stdin = input.SafeFileHandle.DangerousGetHandle(), stdout = output.SafeFileHandle.DangerousGetHandle(),
+            stderr = error.SafeFileHandle.DangerousGetHandle()
+          };
+          var cmd = new StringBuilder("\"" + exe + "\" " + args);
+          // CREATE_NO_WINDOW | CREATE_SUSPENDED
+          if (!CreateProcess(exe, cmd, IntPtr.Zero, IntPtr.Zero, true, 0x08000004,
+                             IntPtr.Zero, cwd, ref info, out child)) throw new Win32Exception();
+        }
+        if (!AssignProcessToJobObject(job, child.process)) throw new Win32Exception();
+        Root = Process.GetProcessById(child.id);
+        // Pin the original process handle before resuming, including fast exits.
+        if (Root.Handle == IntPtr.Zero || ResumeThread(child.thread) == uint.MaxValue) throw new Win32Exception();
+      } catch {
+        if (child.process != IntPtr.Zero) TerminateProcess(child.process, 1);
+        if (Root != null) Root.Dispose();
+        Dispose();
+        throw;
+      } finally {
+        if (child.thread != IntPtr.Zero) CloseHandle(child.thread);
+        if (child.process != IntPtr.Zero) CloseHandle(child.process);
+      }
+    }
+  }
+}
+'@
+}
+
+function Start-OwnedLaunch($exe,$argLine,$path,$source,$cwd,$session,$mode,$target,$timeoutMinutes) {
+  $ErrorActionPreference='Stop'
+  if (!(Test-LaunchLimit $timeoutMinutes) -or $source -notin 'claude','codex' -or ($mode -and $mode -notin 'fresh','informed')) {
+    throw 'Invalid provider launch.'
+  }
+  Initialize-LaunchJob
+  $owner=$null
+  try {
+    $owner=[Crewfloor.LaunchJob]::new($exe,$argLine,$path,$cwd,([int]$timeoutMinutes -gt 0))
+    Add-Launch $owner.Root $path $source $cwd $session $mode $target $owner $timeoutMinutes
+  } catch {
+    if ($owner) {
+      try { $owner.Terminate() } finally { $owner.Root.Dispose(); $owner.Dispose() }
+    }
+    foreach ($suffix in '.out','.err') { try { [IO.File]::Delete($path+$suffix) } catch {} }
+    throw
+  }
+}
+
+function Add-Launch($process,$path,$source,$cwd,$session,$mode,$target,$owner=$null,$timeoutMinutes=0) {
+  $started=[DateTime]::UtcNow
+  $deadline=if ($owner -and $timeoutMinutes) { $started.AddMinutes($timeoutMinutes) }
   $view = @{
     key=[guid]::NewGuid().ToString('N'); source=$source; cwd=$cwd; mode=$mode; target=$target
-    started=[DateTime]::UtcNow.ToString('o'); status='Starting'; hint=''; report=''; agentId=''
+    started=$started.ToString('o'); status='Starting'; hint=''; report=''; agentId=''
+    canCancel=[bool]$owner; timeoutMinutes=[int]$timeoutMinutes; deadline=if ($deadline) { $deadline.ToString('o') } else { '' }
   }
-  $launches.Insert(0,@{view=$view;process=$process;path=$path;session=$session;closed=$false})
+  $launches.Insert(0,@{view=$view;process=$process;path=$path;session=$session;closed=$false;owner=$owner;deadline=$deadline})
   for ($i=$launches.Count-1;$i -ge 30;$i--) {
     if ($launches[$i].closed) { $launches.RemoveAt($i) }
   }
+}
+
+function Request-LaunchStop($job,$reason) {
+  $job.owner.StopOnClose()
+  $job.reason=$reason
+  $job.view.status='Stopping'
+  $job.view.canCancel=$false
+  # Console CLIs usually have no main window. Allow a short grace period in
+  # either case, then escalate on a later tick without blocking HTTP requests.
+  try { if (!$job.process.HasExited) { [void]$job.process.CloseMainWindow() } } catch {}
+  $job.forceAt=[DateTime]::UtcNow.AddSeconds(3)
+}
+
+function Stop-OfficeLaunch($q) {
+  if ($q.key -is [string] -and $q.key -cmatch '\A[a-f0-9]{32}\z') {
+    foreach ($job in $launches) {
+      if ($job.view.key -cne $q.key -or $job.closed -or !$job.owner -or $job.reason) { continue }
+      try {
+        if (!$job.owner.Active) { break }
+        Request-LaunchStop $job 'Cancelled'
+        return @{ok=$true;message='Stopping this launch and its child processes.'}
+      } catch { return @{ok=$false;message='Could not request cancellation.'} }
+    }
+  }
+  return @{ok=$false;message='This launch is unavailable or cannot be cancelled.'}
 }
 
 function Update-Launches($agents) {
@@ -188,7 +357,19 @@ function Update-Launches($agents) {
     if ($job.closed -and ($v.mode -or $v.agentId -or $age -gt 120)) { continue }
     $output = "$($job.path).out"
     try {
-      if (!$v.mode -and !$v.agentId) {
+      # Cancellation must still run if a provider's output is unreadable or
+      # its launcher exited ahead of a child process.
+      $active=$job.owner -and $job.owner.Active
+      if ($active) {
+        if (!$job.reason -and $job.deadline -and [DateTime]::UtcNow -ge $job.deadline) {
+          Request-LaunchStop $job 'Timed out'
+        }
+        if ($job.reason) {
+          if ([DateTime]::UtcNow -ge $job.forceAt) { $job.owner.Terminate() }
+          continue
+        }
+      }
+      if (!$job.reason -and !$v.mode -and !$v.agentId) {
         if (!$job.session -and (Test-Path -LiteralPath $output)) {
           $header = Chunk $output 8192 $false
           if ($header -match '"thread_id"\s*:\s*"([a-f0-9-]{36})"') { $job.session = $matches[1] }
@@ -200,13 +381,17 @@ function Update-Launches($agents) {
         }
       }
       if ($job.closed) { continue }
-      if (!$job.process.HasExited) {
+      if ($active -or !$job.process.HasExited) {
         $v.status = if ($v.role) { 'Checking' } elseif ($v.mode) { 'Reviewing' } elseif ($v.agentId) { 'Connected' } elseif ($age -ge 30) { 'No transcript yet' } else { 'Starting' }
         continue
       }
       $job.process.WaitForExit()
       $v.exitCode = $job.process.ExitCode
-      if ($null -eq $v.exitCode -or $v.exitCode -ne 0) {
+      if ($job.reason) {
+        $v.status=$job.reason
+        $v.hint=''
+        $job.before=$null
+      } elseif ($null -eq $v.exitCode -or $v.exitCode -ne 0) {
         $v.status = 'Failed'
         $stderr = if (Test-Path -LiteralPath "$($job.path).err") { Chunk "$($job.path).err" 8192 $true } else { '' }
         $v.hint = if ($v.role) { 'Local check failed. Verify the working folder and script files.' } else { Get-LaunchHint $stderr }
@@ -250,10 +435,12 @@ function Update-Launches($agents) {
         $v.status = 'Exited'
       }
       $job.closed = $true
+      $v.canCancel=$false
+      if ($job.owner) { $job.owner.Dispose(); $job.owner=$null }
       $job.process.Dispose()
       $actor=if ($v.role) { $v.role } elseif ($v.mode) { 'Overseer' } else { $v.source }
       $statusText=if ($v.role -and $v.summary) { $v.summary } else { $v.status }
-      $eventKind=if ($v.issues -or $v.status -eq 'Failed') { 'failed' } else { 'result' }
+      $eventKind=if ($v.issues -or $job.reason -or $v.status -eq 'Failed') { 'failed' } else { 'result' }
       Add-OfficeEvent $v.cwd $eventKind $actor $statusText $v.key
       [void](Save-Workflow)
       Add-Activity 'launch' $v.source $v.status (Split-Path $v.cwd -Leaf) $v.source

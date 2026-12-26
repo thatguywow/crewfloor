@@ -288,6 +288,21 @@ else { exit 7 }
 if ($body -match 'ONLY_IN_INFORMED') { 'includes history' }
 '@)
   function Find-Cli($name) { return $fakeCli }
+  # Check the browser command contract with a temporary repository. The
+  # preview path comes from the session, even if a different path is sent.
+  $cache['diff-fixture']=@{data=@{cwd=$repo;project='fixture';branch='test'}}
+  try {
+    $preview=Act @{action='gitDiff';id='diff-fixture';cwd='no-such-folder'}
+    Assert-Office ($preview.pending -and $preview.key) 'Preview did not start in background'
+    for ($wait=0;$wait -lt 120 -and $preview.pending;$wait++) {
+      Start-Sleep -Milliseconds 100
+      $preview=Act @{action='diffResult';key=$preview.key}
+    }
+    Assert-Office ($preview.ok -and $preview.cwd -eq $repo -and $preview.diff -match '## Staged') "Unexpected preview: $($preview.message)"
+  } finally { Close-OfficeDiffs; $cache.Remove('diff-fixture') }
+  $invalid=Act @{action='hire';source='codex';cwd=$repo;text='fixture';timeoutMinutes=-1;worktree=$true}
+  Assert-Office ($invalid -like 'Choose a whole number*') 'Invalid timer reached worktree creation'
+  Assert-Office (!(Act @{action='cancelLaunch';key='invalid'}).ok) 'Accepted an unknown launch'
   $cache[$session].current.task='ONLY_IN_INFORMED'
   foreach ($src in 'codex','claude') {
     foreach ($mode in 'fresh','informed') {
@@ -306,7 +321,8 @@ if ($body -match 'ONLY_IN_INFORMED') { 'includes history' }
   Update-Launches $agents
   $view=$launches[0].view
   Assert-Office ($view.status -eq 'Failed' -and $view.exitCode -eq 3 -and $view.hint -match 'sign-in' -and $view.hint -notmatch 'sample-private') 'Diagnostics redaction failed'
-  $reply=Act @{action='hire';source='codex';cwd=$repo;text='QUICK_FIXTURE';brief=$true}
+  $reply=Act @{action='hire';source='codex';cwd=$repo;text='QUICK_FIXTURE';brief=$true;timeoutMinutes=5}
+  Assert-Office ($launches[0].view.canCancel -and $launches[0].view.timeoutMinutes -eq 5 -and $launches[0].view.deadline) 'Hire timer was dropped'
   Assert-Office ($reply -like 'Launch requested*' -and $launches[0].view.brief) 'Quick hire failed'
   $null=$launches[0].process.WaitForExit(8000)
   Update-Launches @(@{source='codex';id='linked';sessionKey='rollout-12345678-1234-1234-1234-123456789abc'})

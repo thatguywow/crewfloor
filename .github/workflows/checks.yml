@@ -14,6 +14,11 @@ jobs:
         run: node tests/desktop.test.cjs
       - name: Check JavaScript and simulate foot traffic
         run: node tests/office.test.cjs
+      - name: Check launch cancellation and Git preview workers
+        shell: powershell
+        run: |
+          ./tests/launches.ps1
+          ./tests/git-jobs.ps1
       - name: Check change detection and targeted workers
         shell: powershell
         run: ./tests/verification.ps1

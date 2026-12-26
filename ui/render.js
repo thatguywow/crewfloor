@@ -410,7 +410,7 @@ let previousLaunches=null;
 function checkAlerts() {
   if(previousLaunches && !demo) {
     for(const job of launches) {
-      if (!['Failed','Report ready','No report'].includes(job.status) || previousLaunches.get(job.key)===job.status) continue;
+      if (!['Failed','Timed out','Report ready','No report'].includes(job.status) || previousLaunches.get(job.key)===job.status) continue;
       const title=(job.role||(job.mode?'Overseer':providerName(job.source)))+' · '+job.status;
       toast(title+' · Open Review');
       if (alertMode>0) {

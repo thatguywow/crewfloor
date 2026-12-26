@@ -122,4 +122,62 @@ assert(draft.length===1200 && draft.includes('file.txt') && draft.includes('old.
 assert.equal(office.estCost({inTok:0,cacheTok:1000,tokens:1000}).toFixed(5),'0.00030');
 const diff=office.buildAskDiffHtml({oldStr:'<b>',newStr:'hello'});
 assert(diff.includes('diff-add') && diff.includes('diff-del') && !diff.includes('<b>'));
+
+// Run the ordered scripts in a shared browser-like scope. Compiling a joined
+// script alone would hide accidental references to a later file at startup.
+function checkDemoBoot() {
+  const elements=new Map();
+  function get(name) {
+    if (!elements.has(name)) elements.set(name,{
+      dataset:{}, style:{setProperty(){}}, classList:{add(){},remove(){},toggle(){},contains(){return false;}},
+      value:'', getContext(){return {};}, click(){this.onclick?.();}, getAttribute(){}, setAttribute(){},
+      appendChild(){}, append(){}, contains(){}, focus(){}, close(){}, addEventListener(){}, replaceChildren(){},
+      querySelector:get, querySelectorAll:()=>[], getBoundingClientRect:()=>({width:900,height:600}), options:[], hidden:true
+    });
+    return elements.get(name);
+  }
+  const scope=vm.createContext({
+    document:{querySelector:get,querySelectorAll:()=>[],addEventListener(){},documentElement:get('html'),body:get('body'),createElement:get},
+    URLSearchParams,URL,Blob,Worker:class{},localStorage:{},sessionStorage:{},location:{hash:'#demo'},history:{replaceState(){}},
+    window:{addEventListener(){}},requestAnimationFrame(){},setTimeout(){},clearTimeout(){},console,performance,
+    MutationObserver:class{observe(){}},ResizeObserver:class{observe(){}},matchMedia:()=>({matches:false}),
+    navigator:{},setInterval(){},innerWidth:1350,innerHeight:900,devicePixelRatio:1
+  });
+  for (const file of scripts) vm.runInContext(fs.readFileSync(require.resolve('../'+file),'utf8'),scope,{filename:file});
+  assert(vm.runInContext('demo && agents.length > 0',scope));
+  assert.equal(get('#hLimit').disabled,true);
+  assert.match(get('#hLimit').innerHTML,/No time limit/);
+}
+checkDemoBoot();
+
+// A slow preview must never overwrite a newer one or re-open a dismissed modal.
+async function checkDiffPreview() {
+  const elements={}, calls=[];
+  const $=name=>elements[name]??={};
+  let finish;
+  const show=vm.runInNewContext(part('let diffRequest=',"$('#diffClose').onclick")+'\nshowGitDiff',{
+    $, demo:false, renderDiffHtml:text=>text, esc:text=>text, setTimeout:fn=>fn(),
+    cmdRaw:async req=>{
+      calls.push(req);
+      if(req.id==='slow') return new Promise(resolve=>{finish=resolve;});
+      if(req.action==='gitDiff') return {pending:true,key:'preview'};
+      assert.equal(req.action,'diffResult');
+      assert.equal(req.key,'preview');
+      return {diff:'newer',branch:'fixture'};
+    }
+  });
+  const first=show('slow');
+  await show('new');
+  finish({diff:'stale'});
+  await first;
+  assert.equal($('#diffContent').innerHTML,'newer');
+  assert.match($('#diffTitle').textContent,/fixture/);
+  const closed=show('slow');
+  $('#diffModal').hidden=true;
+  finish({pending:true,key:'unused'});
+  await closed;
+  assert.equal(calls.length,4);
+  assert.equal($('#diffModal').hidden,true);
+}
+checkDiffPreview().catch(error=>{console.error(error);process.exitCode=1;});
 console.log('Passed routing, dependencies, layout checks, local roster, HD sizing, routes, collision simulation, shared edits, usage and diff checks.');

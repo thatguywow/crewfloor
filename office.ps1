@@ -602,6 +602,7 @@ $officeRoot = Split-Path -Parent $page
 . (Join-Path $PSScriptRoot 'local-checks.ps1')
 . (Join-Path $PSScriptRoot 'presence.ps1')
 . (Join-Path $PSScriptRoot 'operations.ps1')
+. (Join-Path $PSScriptRoot 'git-jobs.ps1')
 . (Join-Path $PSScriptRoot 'workflow.ps1')
 
 function Quote-Arg($s) {
@@ -609,7 +610,8 @@ function Quote-Arg($s) {
   return "$s"
 }
 
-function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $brief = $false) {
+function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $brief = $false, $timeoutMinutes = 0) {
+  if (!(Test-LaunchLimit $timeoutMinutes)) { return 'Choose a whole number of minutes from 0 to 240.' }
   $exe = Find-Cli $source
   if (-not $exe) { return "Could not find the '$source' CLI on PATH or standard install folders." }
   if (-not $cwd -or -not (Test-Path -LiteralPath $cwd -PathType Container)) { return "Project folder not found: $cwd" }
@@ -657,7 +659,11 @@ function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $
       $exe = Join-Path $env:SystemRoot 'System32\cmd.exe'
     } elseif ($ext -eq '.ps1') {
       $argLine = '-NoProfile -ExecutionPolicy Bypass -File "' + $exe + '" ' + $argLine
-      $exe = 'powershell.exe'
+      $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    }
+    if (!$id) {
+      Start-OwnedLaunch $exe $argLine $in $source $cwd $session $mode $target $timeoutMinutes
+      return $null
     }
     $proc = Start-Process $exe -ArgumentList $argLine -WorkingDirectory $cwd -RedirectStandardInput $in -RedirectStandardOutput "$in.out" -RedirectStandardError "$in.err" -WindowStyle Hidden -PassThru -ErrorAction Stop
     $null = $proc.Handle
@@ -709,6 +715,8 @@ function Act($q) {
       return @{ok=$true;message='Opening hook settings in Notepad.'}
     } catch { return @{ok=$false;message='Could not open Notepad.'} }
   }
+  if ($action -eq 'cancelLaunch') { return Stop-OfficeLaunch $q }
+  if ($action -eq 'diffResult') { return Get-OfficeDiff $q.key }
   if ($action -eq 'workflow') { return Change-Workflow $q }
   if ($action -eq 'localCheck') {
     $paths=@()
@@ -727,6 +735,7 @@ function Act($q) {
   }
 
   if ($action -eq 'hire') {
+    if (!(Test-LaunchLimit $q.timeoutMinutes)) { return 'Choose a whole number of minutes from 0 to 240.' }
     $cwd = "$($q.cwd)".Trim()
     $source = "$($q.source)".Trim()
     $text = "$($q.text)".Trim()
@@ -746,7 +755,7 @@ function Act($q) {
     if ($quick) {
       $prompt = 'Small task. Read only relevant files, keep changes focused and run a targeted verification. Summarize the result and any remaining risk in at most 100 words. If the task requires a larger change, explain why and stop.' + [Environment]::NewLine + $text
     }
-    $err = Run $source $cwd $null $prompt $model '' '' $quick
+    $err = Run $source $cwd $null $prompt $model '' '' $quick $q.timeoutMinutes
     if ($err) { return "$err$suffix" }
     $launches[0].view.brief = $quick
     Remember-Project $source $cwd
@@ -841,26 +850,7 @@ function Act($q) {
       }
       "Opened terminal in $proj."
     }
-    'gitDiff' {
-      $cwd = $c.data.cwd
-      if (-not $cwd -or -not (Test-Path -LiteralPath $cwd -PathType Container)) { return @{ message = 'Folder not found.'; diff = '' } }
-      $git = Get-Command 'git' -ErrorAction SilentlyContinue | Select-Object -First 1
-      if (-not $git) { return @{ message = 'git not found on PATH.'; diff = '' } }
-      try {
-        $stat = (& $git.Source -C $cwd status -sb 2>&1) -join "`n"
-        if ($LASTEXITCODE -ne 0) { return @{ message = $stat; diff = '' } }
-        $dstat = (& $git.Source -C $cwd diff --no-ext-diff --no-textconv --stat 2>&1) -join "`n"
-        $unstaged = (& $git.Source -C $cwd diff --no-ext-diff --no-textconv --no-color 2>&1) -join "`n"
-        $staged = (& $git.Source -C $cwd diff --cached --no-ext-diff --no-textconv --no-color 2>&1) -join "`n"
-        $patch = "## Staged`n$staged`n`n## Unstaged`n$unstaged"
-        if ($patch.Length -gt 16000) { $patch = $patch.Substring(0, 16000) + "`n... (truncated)" }
-        $combined = "$stat`n`n$dstat`n`n$patch".Trim()
-        if (-not $combined) { $combined = 'Clean working tree.' }
-        @{ message = "Loaded git diff for $proj."; diff = $combined; branch = $c.data.branch; cwd = $cwd }
-      } catch {
-        @{ message = "git error: $($_.Exception.Message)"; diff = '' }
-      }
-    }
+    'gitDiff' { return Start-OfficeDiff $c.data.cwd $c.data.branch $proj }
     'fire' {
       [IO.File]::WriteAllText("$k.fire", '', $utf8NoBom)
       [IO.File]::WriteAllText("$k.gone", [DateTime]::UtcNow.ToString('o'), $utf8NoBom)
@@ -986,6 +976,7 @@ $nextLaunchCheck = [DateTime]::MinValue
 
 try {
   while ($true) {
+    Update-OfficeDiffs
     if ($launches.Count -and [DateTime]::UtcNow -ge $nextLaunchCheck) {
       Update-Launches @()
       $nextLaunchCheck = [DateTime]::UtcNow.AddSeconds(3)
@@ -1128,6 +1119,7 @@ try {
     }
   }
 } finally {
+  Close-OfficeDiffs
   try { $listener.Stop() } catch {}
   if ($openSignal) { $openSignal.Dispose() }
   foreach ($pending in $clients) { $pending.client.Close(); $pending.buffer.Dispose() }

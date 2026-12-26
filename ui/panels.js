@@ -304,7 +304,7 @@ function workerAgents(records) {
     const id=JSON.stringify([name,job.cwd]);
     if(keys.has(id)) continue;
     keys.add(id);
-    const running=['Starting','Reviewing','Checking'].includes(job.status);
+    const running=['Starting','Reviewing','Checking','Stopping'].includes(job.status);
     const age=Math.max(0,Math.floor((Date.now()-Date.parse(job.started))/1000));
     if(!running && age>1800) continue;
     result.push({id,sessionKey:id,job:job.key,jobStatus:job.status,customName:name,source:job.role?'local':job.source,
@@ -326,6 +326,9 @@ function reportSummary(j) {
 }
 
 
+const limitOptions=[0,5,10,15,30,60,120,240].map(n=>`<option value="${n}">${n?n+' minutes':'No time limit'}</option>`).join('');
+$('#hLimit').innerHTML=limitOptions;
+$('#hLimit').onchange=()=>{ $('#limitNote').hidden=!Number($('#hLimit').value); };
 function showOverseer(id,prior=null) {
   const targets=agents.filter(a=>!a.job && a.cwd);
   if (!targets.length) return toast('No session with a working folder.');
@@ -339,6 +342,9 @@ function showOverseer(id,prior=null) {
       <div><label for="reviewProvider">Reviewer</label><select id="reviewProvider">${['codex','claude'].map(s=>`<option value="${s}" ${demo||clis[s]?'':'disabled'}>${providerName(s)}${demo||clis[s]?'':' · not found'}</option>`).join('')}</select></div>
       <div><label for="reviewMode">Context</label><select id="reviewMode"><option value="fresh">Fresh eyes</option><option value="informed">Informed</option></select></div>
     </div>
+    <label for="reviewLimit">Stop after</label>
+    <select id="reviewLimit">${limitOptions}</select>
+    <p id="reviewLimitNote" class="fine" hidden>Timed runs also stop when the Crewfloor server exits.</p>
     <p id="reviewScope" class="fine" style="margin-top:8px"></p>
     <label class="rule-row"><input type="checkbox" id="reviewBrief"><span><b>Quick review</b><br><span class="fine">Requests up to 3 files, 3 findings and 160 words. Low effort in Codex. No fixed token cap.</span></span></label>
     <label for="reviewCriteria">What must work? <span class="fine">Optional</span></label>
@@ -364,10 +370,12 @@ function showOverseer(id,prior=null) {
   };
   $('#reviewTarget').onchange=$('#reviewMode').onchange=$('#reviewProvider').onchange=refresh;
   refresh();
+  $('#reviewLimit').disabled=demo;
+  $('#reviewLimit').onchange=()=>{ $('#reviewLimitNote').hidden=!Number($('#reviewLimit').value); };
   $('#reviewStart').onclick=async e=>{
     e.currentTarget.disabled=true;
     const target=$('#reviewTarget').value;
-    const res=await cmdRaw({action:'review',id:target,mode:$('#reviewMode').value,source:$('#reviewProvider').value,brief:$('#reviewBrief').checked,criteria:$('#reviewCriteria').value.trim()});
+    const res=await cmdRaw({action:'review',id:target,timeoutMinutes:Number($('#reviewLimit').value),mode:$('#reviewMode').value,source:$('#reviewProvider').value,brief:$('#reviewBrief').checked,criteria:$('#reviewCriteria').value.trim()});
     if (!$('#reviewStart') || !dialog.open) return;
     if (!res.ok) { $('#reviewNotice').textContent=res.message; refresh(); return; }
     dialog.close(); openReview(); toast(res.message); poll();
@@ -498,7 +506,7 @@ function renderReview() {
     const reason=shared?'Shared edit · '+shared:failed.role+' needs attention';
     suggestions.push({a,reason});suggested.add(projectKey(a));
   }
-  const count=groups.length+unread.length+runs.filter(j=>['Failed','Report ready','No report'].includes(j.status)&&!reviewed.has(j.key)).length;
+  const count=groups.length+unread.length+runs.filter(j=>['Failed','Timed out','Report ready','No report'].includes(j.status)&&!reviewed.has(j.key)).length;
   $('#tReview').textContent=count||'';
   if (!$('#rules').hidden) renderPasses();
   if (tab!=='review') return;
@@ -516,11 +524,13 @@ function renderReview() {
       ${runs.length?runs.map(j=>`<div class="review-item">
         <b>${j.role?esc(j.role)+' · ':j.mode?'Overseer · ':''}${providerName(j.source)}${j.brief?' · Quick':''}${j.automatic?' · Automatic':''} · ${esc(j.status)}</b>
         <p>${fmtTime(j.started)} · ${esc(j.cwd)}${j.exitCode!=null?' · exit '+esc(j.exitCode):''}</p>
+        ${j.canCancel&&j.deadline?`<p>Stops at ${fmtTime(j.deadline)} · ${j.timeoutMinutes} min limit</p>`:''}
         ${reportSummary(j)}
         ${j.hint?`<div class="err-note">${esc(j.hint)}</div>`:''}
         <div class="review-actions">${j.report?`<button data-report="${esc(j.key)}">Read report</button>`:''}
+        ${j.canCancel&&!demo?`<button data-cancel="${esc(j.key)}">Stop run</button>`:''}
         ${sessionById(j.agentId)?`<button data-inspect="${esc(j.agentId)}">Go to agent</button>`:''}
-        ${['Failed','Report ready','No report'].includes(j.status)&&!reviewed.has(j.key)?`<button data-ack="${esc(j.key)}">Mark seen</button>`:''}</div>
+        ${['Failed','Timed out','Report ready','No report'].includes(j.status)&&!reviewed.has(j.key)?`<button data-ack="${esc(j.key)}">Mark seen</button>`:''}</div>
       </div>`).join(''):'<p class="fine">Hires, resumes and overseer reports appear here.</p>'}
     </section>
     <section class="review-section">
@@ -571,6 +581,13 @@ function renderReview() {
     if (d.fix) prepareDraft(tickets.find(t=>t.id===Number(d.fix)),true);
     if (d.accept) updateTask(tickets.find(t=>t.id===Number(d.accept)));
     if (d.removeTask) updateTask(tickets.find(t=>t.id===Number(d.removeTask)),true);
+    if (d.cancel && !demo) {
+      const job=launches.find(j=>j.key===d.cancel && j.canCancel);
+      if (job && confirm(`Stop this ${providerName(job.source)} ${job.mode?'review':'run'} in ${job.cwd}?\n\nThis may interrupt a write. Changes already made will stay on disk.`)) {
+        button.disabled=true;
+        cmd({action:'cancelLaunch',key:job.key}).then(message=>{button.disabled=false;toast(message);poll();});
+      }
+    }
     if (d.report) showReport(everyone().find(j=>j.key===d.report));
     if (d.ack) { reviewed.add(d.ack);renderReview(); }
     if (d.done) { reviewed.add(reviewKey(sessionById(d.done)));renderReview(); }
@@ -712,10 +729,11 @@ $('#hGo').onclick = async () => {
   const text = $('#hTask').value.trim(), worktree=$('#hTree').checked;
   if (!cwd || !text) { $('#hOut').textContent='Enter a folder and a first task.'; return; }
   $('#hGo').disabled=true;
-  const reply = await cmd({action:'hire',source,cwd,brief:$('#hBrief').checked,model:$('#hModel').value.trim(),text,worktree});
+  const reply = await cmd({action:'hire',source,cwd,timeoutMinutes:Number($('#hLimit').value),brief:$('#hBrief').checked,model:$('#hModel').value.trim(),text,worktree});
   $('#hGo').disabled=false;
   $('#hOut').textContent = reply; toast(reply);
   if (reply.startsWith('Hired') || reply.startsWith('Launch requested')) {
+    $('#hLimit').value='0'; $('#limitNote').hidden=true;
     $('#hTask').value=''; $('#hBrief').checked=false; $('#briefNote').hidden=true;
     if (!demo) { $('#hire').hidden=true; openReview(); poll(); }
   }
