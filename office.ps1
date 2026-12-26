@@ -1,0 +1,1080 @@
+﻿# Agent Office v2: local mission control server for Claude Code and Codex agents.
+# Listens on localhost only and sends nothing to any external server.
+param(
+  [int]$Port = $(if ($env:AGENT_OFFICE_PORT) { [int]$env:AGENT_OFFICE_PORT } else { 8787 }),
+  [switch]$NoBrowser,
+  [switch]$Tray
+)
+
+$ErrorActionPreference = 'SilentlyContinue'
+$version = '2.7.0'
+$startedAt = [DateTime]::UtcNow
+$url = "http://127.0.0.1:$Port/"
+$page = Join-Path $PSScriptRoot 'index.html'
+$claude = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
+$codex = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+$state = Join-Path $HOME '.agent-office'
+$metaPath = Join-Path $state 'meta.json'
+$rulesPath = Join-Path $state 'rules.json'
+$autoLogPath = Join-Path $state 'auto-approved.log'
+$logPath = Join-Path $state 'server.log'
+[void](New-Item $state -ItemType Directory -Force)
+$utf8NoBom = New-Object Text.UTF8Encoding($false)
+$token = [guid]::NewGuid().ToString('N')
+
+$cache = @{}
+$activity = New-Object System.Collections.Generic.List[object]
+
+function Write-Log($msg) {
+  try {
+    $line = "$([DateTime]::UtcNow.ToString('s'))Z  $msg`r`n"
+    [IO.File]::AppendAllText($logPath, $line, $utf8NoBom)
+  } catch {}
+}
+
+function Add-Activity($kind, $agent, $summary, $project = '', $source = '') {
+  $entry = @{
+    ts = [DateTime]::UtcNow.ToString('o')
+    kind = $kind
+    agent = $agent
+    summary = $summary
+    project = $project
+    source = $source
+  }
+  $activity.Insert(0, $entry)
+  while ($activity.Count -gt 60) { $activity.RemoveAt($activity.Count - 1) }
+}
+
+function Load-Meta {
+  $default = @{
+    projects = @()
+    names = @{}
+    desks = @{}
+    hidden = @{}
+  }
+  if (-not (Test-Path $metaPath)) { return $default }
+  try {
+    $raw = [IO.File]::ReadAllText($metaPath, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop
+    $res = @{
+      projects = @()
+      names = @{}
+      desks = @{}
+      hidden = @{}
+    }
+    if ($raw.projects) {
+      foreach ($p in $raw.projects) {
+        if ($p.cwd -and $p.source) {
+          $res.projects += @{ source = "$($p.source)"; cwd = "$($p.cwd)"; lastSeen = "$($p.lastSeen)" }
+        }
+      }
+    }
+    if ($raw.names) {
+      foreach ($prop in $raw.names.PSObject.Properties) { $res.names[$prop.Name] = "$($prop.Value)" }
+    }
+    if ($raw.desks) {
+      foreach ($prop in $raw.desks.PSObject.Properties) { $res.desks[$prop.Name] = [int]$prop.Value }
+    }
+    if ($raw.hidden) {
+      foreach ($prop in $raw.hidden.PSObject.Properties) { $res.hidden[$prop.Name] = "$($prop.Value)" }
+    }
+    return $res
+  } catch {
+    Write-Log "Load-Meta error: $($_.Exception.Message)"
+    return $default
+  }
+}
+
+$meta = Load-Meta
+
+$ruleCommands = @('git status','git diff --stat','git log -1 --oneline')
+function Load-Rules {
+  if (-not (Test-Path -LiteralPath $rulesPath)) { return }
+  try {
+    $raw = [IO.File]::ReadAllText($rulesPath) | ConvertFrom-Json -ErrorAction Stop
+    foreach ($r in @($raw)) {
+      if ($r.cwd -and $ruleCommands -ccontains $r.command -and $r.enabled -is [bool]) { $r }
+    }
+  } catch { Write-Log "Rules unreadable: $($_.Exception.Message)" }
+}
+$rules = @(Load-Rules)
+
+function Save-Rules($incoming) {
+  $clean = @()
+  foreach ($r in @($incoming)) {
+    if ($ruleCommands -cnotcontains $r.command -or $r.enabled -isnot [bool] -or
+        $r.cwd -isnot [string] -or $r.cwd -notmatch '^[A-Za-z]:[\\/]') {
+      return 'Pick a trusted Windows project and an exact command.'
+    }
+    $clean += @{ cwd=$r.cwd; command=$r.command; enabled=$r.enabled }
+  }
+  try {
+    if ((Test-Path -LiteralPath $rulesPath) -and -not (Test-Path -LiteralPath "$rulesPath.bak")) {
+      [IO.File]::Copy($rulesPath,"$rulesPath.bak")
+    }
+    [IO.File]::WriteAllText($rulesPath, (ConvertTo-Json -InputObject $clean -Depth 4), $utf8NoBom)
+    $script:rules = $clean
+  } catch { return "Failed to save rules: $($_.Exception.Message)" }
+}
+
+function Ingest-AutoLog {
+  if (-not (Test-Path $autoLogPath)) { return }
+  try {
+    $txt = [IO.File]::ReadAllText($autoLogPath, [Text.Encoding]::UTF8)
+    Remove-Item $autoLogPath -Force
+    foreach ($line in ($txt -split "`r?`n")) {
+      if (-not $line.Trim()) { continue }
+      $p = $line -split '\|', 4
+      if ($p.Count -ge 4) {
+        $lbl = Get-OfficeName $p[1]
+        Add-Activity 'auto' $lbl "Auto-approved ($($p[2])): $(Short $p[3] 70)" '' ''
+      }
+    }
+  } catch {}
+}
+
+function Save-Meta {
+  try {
+    $json = ConvertTo-Json $meta -Depth 6
+    [IO.File]::WriteAllText($metaPath, $json, $utf8NoBom)
+  } catch {
+    Write-Log "Save-Meta error: $($_.Exception.Message)"
+  }
+}
+
+function Remember-Project($source, $cwd) {
+  if (-not $source -or -not $cwd) { return }
+  $now = [DateTime]::UtcNow.ToString('o')
+  $found = $false
+  foreach ($p in $meta.projects) {
+    if ($p.source -eq $source -and $p.cwd -eq $cwd) {
+      $p.lastSeen = $now
+      $found = $true
+      break
+    }
+  }
+  if (-not $found) {
+    $meta.projects += @{ source = $source; cwd = $cwd; lastSeen = $now }
+    # Keep at most 30 recent projects
+    if ($meta.projects.Count -gt 30) {
+      $meta.projects = @($meta.projects | Sort-Object { $_.lastSeen } -Descending | Select-Object -First 30)
+    }
+    Save-Meta
+  }
+}
+
+function Find-Cli($name) {
+  $cmd = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($cmd -and $cmd.Source) { return $cmd.Source }
+  $candidates = @(
+    (Join-Path $env:APPDATA "npm\$name.cmd"),
+    (Join-Path $env:APPDATA "npm\$name.ps1"),
+    (Join-Path $env:LOCALAPPDATA "Programs\$name\$name.exe"),
+    (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\$name.exe"),
+    (Join-Path $HOME ".local\bin\$name.exe"),
+    (Join-Path $HOME ".local\bin\$name.cmd"),
+    (Join-Path $HOME ".cargo\bin\$name.exe"),
+    (Join-Path $HOME ".npm-global\bin\$name.cmd")
+  )
+  foreach ($c in $candidates) {
+    if ($c -and (Test-Path -LiteralPath $c)) { return $c }
+  }
+  return $null
+}
+
+function Chunk($path, $max, $fromEnd) {
+  $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+  try {
+    $n = [int][Math]::Min($fs.Length, $max)
+    if ($fromEnd) { [void]$fs.Seek(-$n, 'End') }
+    $b = New-Object byte[] $n
+    $r = $fs.Read($b, 0, $n)
+    [Text.Encoding]::UTF8.GetString($b, 0, $r).TrimStart([char]0xFEFF)
+  } finally {
+    $fs.Dispose()
+  }
+}
+
+function Short($s, $n = 140) {
+  $t = ("$s" -replace '\s+', ' ').Trim()
+  if ($t.Length -gt $n) { $t.Substring(0, $n) + '...' } else { $t }
+}
+
+function Kind($n) {
+  if ($n -match 'AskUser|request_user|ExitPlan') { 'wait' }
+  elseif ($n -match 'Edit|Write|patch|NotebookEdit') { 'type' }
+  elseif ($n -match 'Bash|shell|exec|command') { 'run' }
+  elseif ($n -match 'Web|browser|fetch') { 'web' }
+  elseif ($n -match 'Read|Grep|Glob|view|search|find') { 'read' }
+  elseif ($n -match '^(Task|Agent)$|spawn|subagent') { 'delegate' }
+  else { 'type' }
+}
+
+function Detail($x) {
+  if ($x -is [string]) { return Short $x }
+  foreach ($k in 'file_path', 'command', 'cmd', 'pattern', 'query', 'url', 'description') {
+    if ($x.$k) {
+      $val = if ($x.$k -is [array]) { $x.$k -join ' ' } else { "$($x.$k)" }
+      return Short $val
+    }
+  }
+  ''
+}
+
+function Extract-File($x) {
+  if (-not $x -or $x -is [string]) { return $null }
+  foreach ($k in 'file_path', 'notebook_path', 'path') {
+    if ($x.$k -and "$($x.$k)".Length -gt 0) {
+      $v = "$($x.$k)"
+      try { return [IO.Path]::GetFileName($v) } catch { return Short $v 40 }
+    }
+  }
+  return $null
+}
+
+function Parse($f, $source, $tailBytes = 262144) {
+  $sub = [bool]($f.FullName -match 'subagents')
+  $parentId = ''
+  if ($sub -and $f.FullName -match '([0-9a-f]{8}-[0-9a-f-]{27})[/\\]subagents[/\\]') {
+    $parentId = $matches[1]
+  }
+  $a = @{
+    id = $f.FullName
+    sessionKey = $f.BaseName
+    source = $source
+    kind = 'think'
+    now = 'Thinking'
+    task = ''
+    project = ''
+    cwd = ''
+    started = ''
+    branch = ''
+    model = ''
+    pending = $false
+    tokens = 0
+    inTok = 0
+    cacheTok = 0
+    writeTok = 0
+    usageScope = 'latest'
+    contextLimit = 0
+    edits = @()
+    outTok = 0
+    toolCount = 0
+    errors = 0
+    lastError = ''
+    sub = $sub
+    parentId = $parentId
+    files = @()
+    log = @()
+  }
+  $log = New-Object System.Collections.Generic.List[string]
+  $files = New-Object System.Collections.Generic.List[string]
+  $head = Chunk $f.FullName 65536 $false
+  if ($head -match '"cwd"\s*:\s*"((?:\\.|[^"\\])*)"') {
+    $a.cwd = $matches[1] -replace '\\\\', '\'
+    try { $a.project = Split-Path $a.cwd -Leaf } catch {}
+  }
+  if ($head -match '"timestamp"\s*:\s*"([^"]+)"') { $a.started = $matches[1] }
+  if ($head -match '"gitBranch"\s*:\s*"([^"]+)"') { $a.branch = $matches[1] }
+  if ($head -match '"branch"\s*:\s*"([^"]+)"') { if (-not $a.branch) { $a.branch = $matches[1] } }
+  if ($source -eq 'codex') {
+    $header=($head -split "\n",2)[0]
+    if ($header -match '"subagent"\s*:\s*\{\s*"other"\s*:\s*"guardian"') { $a.internal=$true; return $a }
+    if ($header -match '"id"\s*:\s*"([a-f0-9-]{36})"') { $a.threadId=$matches[1] }
+    if ($header -match '"source"\s*:\s*\{\s*"subagent"') { $a.sub=$true }
+    if ($a.sub -and $header -match '"parent_thread_id"\s*:\s*"([a-f0-9-]{36})"') { $a.parentId=$matches[1] }
+    if ($header -match '"agent_nickname"\s*:\s*"([^"]+)"') { $a.providerName=Short $matches[1] 128 }
+    if ($header -match '"agent_role"\s*:\s*"([^"]+)"') { $a.providerRole=Short $matches[1] 50 }
+  }
+
+  $errs = 0
+  $eventsSeen = 0
+  foreach ($line in ((Chunk $f.FullName $tailBytes $true) -split "`n")) {
+    if (-not $line -or $line.Length -lt 2) { continue }
+    try { $j = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+    $eventsSeen++
+    $tools = @()
+    if ($j.gitBranch -and "$($j.gitBranch)" -ne '') { $a.branch = "$($j.gitBranch)" }
+    if ($source -eq 'claude') {
+      if ($j.agentName) { $a.providerName=Short $j.agentName 128 }
+      if (!$a.sub -and $j.customTitle) { $a.providerName=Short $j.customTitle 128 }
+      if ($j.isSidechain -and -not $a.sub) { continue }
+      $c = $j.message.content
+      $u = $j.message.usage
+      if ($j.message.model) { $a.model = "$($j.message.model)" }
+      if ($u) {
+        $a.inTok = [int]$u.input_tokens
+        $a.cacheTok = [int]$u.cache_read_input_tokens
+        $a.writeTok = [int]$u.cache_creation_input_tokens
+        $a.outTok = [int]$u.output_tokens
+        $a.tokens = $a.inTok + $a.cacheTok + $a.writeTok + $a.outTok
+      }
+      if ($c -is [array]) {
+        foreach ($b in $c) {
+          if ($b.type -eq 'tool_result') {
+            if ($b.is_error) {
+              $errs++
+              $errText = if ($b.content -is [string]) { $b.content } else { '' }
+              if ($errText) { $a.lastError = Short $errText 120 }
+            } else {
+              $errs = 0
+            }
+          }
+        }
+      }
+      if ($j.type -eq 'user' -and -not $j.isMeta) {
+        $t = if ($c -is [string]) { $c } else { ($c | Where-Object { $_.type -eq 'text' } | Select-Object -First 1).text }
+        if ($t -match '^\[Request interrupted') {
+          $a.kind = 'done'; $a.now = 'Stopped by you'; $a.pending = $false
+        } elseif ($t -notmatch '^\s*<') {
+          if ($t) { $a.task = Short $t 220; $a.edits=@() }
+          $a.kind = 'think'; $a.now = 'Thinking'; $a.pending = $false
+        }
+      } elseif ($j.type -eq 'assistant' -and $c -is [array]) {
+        foreach ($b in $c) {
+          if ($b.type -eq 'tool_use') {
+            $tools += ,@($b.name, $b.input)
+          } elseif ($b.type -eq 'text') {
+            $a.now = Short $b.text
+            $a.kind = if ($j.message.stop_reason -eq 'end_turn') { 'done' } else { 'think' }
+          }
+        }
+      }
+    } else {
+      $p = $j.payload
+      if (-not $p) { continue }
+      $type = "$($p.type)"
+      if ($p.model) { $a.model = "$($p.model)" }
+      if ($p.git -and $p.git.branch) { $a.branch = "$($p.git.branch)" }
+      if ($type -eq 'token_count' -and $p.info -and $p.info.last_token_usage) {
+        $lu = $p.info.last_token_usage
+        $usage = $lu
+        if ($p.info.total_token_usage) { $usage = $p.info.total_token_usage; $a.usageScope = 'session' }
+        $a.cacheTok = [long]$usage.cached_input_tokens
+        $a.inTok = [Math]::Max([long]0, ([long]$usage.input_tokens - $a.cacheTok))
+        $a.outTok = [long]$usage.output_tokens
+        $a.tokens = [long]$lu.total_tokens
+        if ($p.info.total_token_usage) {
+          $a.sessionTokens = [long]$usage.total_tokens
+          if (!$a.sessionTokens) { $a.sessionTokens=$a.inTok+$a.cacheTok+$a.outTok }
+        }
+        if ($null -ne $p.rate_limits.secondary.used_percent) {
+          $a.secondaryUsed=$p.rate_limits.secondary.used_percent
+          $a.secondaryReset=$p.rate_limits.secondary.resets_at
+          $a.secondaryWindow=$p.rate_limits.secondary.window_minutes
+        }
+        $a.contextLimit = [long]$p.info.model_context_window
+        if ($null -ne $p.rate_limits.primary.used_percent) {
+          $a.rateWindow=$p.rate_limits.primary.window_minutes
+          $a.rateUsed = $p.rate_limits.primary.used_percent
+          $a.rateReset = $p.rate_limits.primary.resets_at
+        }
+      }
+      if ($type -eq 'user_message') {
+        $a.edits=@()
+        $a.task = Short $p.message 220; $a.kind = 'think'; $a.now = 'Thinking'; $a.pending = $false
+      } elseif ($type -eq 'task_started') {
+        $a.edits=@()
+        $a.kind = 'think'; $a.now = 'Thinking'
+      } elseif ($type -eq 'task_complete' -or $type -eq 'turn_aborted') {
+        $a.kind = 'done'; $a.now = if ($type -eq 'turn_aborted') { 'Turn aborted' } else { 'Finished the turn' }; $a.pending = $false
+      } elseif ($type -eq 'agent_message') {
+        $a.now = Short $p.message
+      } elseif ($type -like '*_output') {
+        $a.pending = $false; $a.kind = 'think'
+        if ($p.output -and "$($p.output)" -match 'exit code[: ]+([1-9]\d*)') {
+          $errs++
+          $a.lastError = Short "$($p.output)" 120
+        } elseif ($p.output) {
+          $errs = 0
+        }
+      } elseif ($type -match '^(function|custom_tool|local_shell|web_search)_call$') {
+        $name = if ($p.name) { $p.name } else { $type }
+        $x = if ($p.arguments) {
+          try { $p.arguments | ConvertFrom-Json -ErrorAction Stop } catch { $p.arguments }
+        } elseif ($p.input) { $p.input } else { $p.action }
+        $tools += ,@($name, $x)
+      }
+    }
+    foreach ($t in $tools) {
+      $a.toolCount++
+      $a.kind = Kind $t[0]
+      $a.now = ("$($t[0])  " + (Detail $t[1])).Trim()
+      $a.pending = $t[0] -ne 'web_search_call'
+      if ($a.kind -eq 'type' -or $a.kind -eq 'read') {
+        $fn = Extract-File $t[1]
+        if ($a.kind -eq 'type') {
+          $edits = @()
+          if ($fn) { $edits += @($t[1].file_path,$t[1].path,$t[1].notebook_path) }
+          if ($t[1] -is [string] -and $t[0] -match 'patch') {
+            foreach ($m in [regex]::Matches($t[1], '(?m)^\*\*\* (?:Update|Add|Delete) File: (.+)$')) {
+              $edits += $m.Groups[1].Value.Trim()
+            }
+          }
+          foreach ($edit in $edits) {
+            if (!$edit -or !$a.cwd) { continue }
+            try {
+              $path = [IO.Path]::GetFullPath([IO.Path]::Combine($a.cwd, "$edit"))
+              if ($a.edits -notcontains $path -and $a.edits.Count -lt 32) { $a.edits += $path }
+              if (!$fn) { $fn = [IO.Path]::GetFileName($path) }
+            } catch {}
+          }
+        }
+        if ($fn -and -not $files.Contains($fn)) {
+          $files.Add($fn)
+          if ($files.Count -gt 6) { $files.RemoveAt(0) }
+        }
+      }
+      $log.Add($a.now)
+    }
+  }
+
+  # If the 256KB tail held only a huge single JSON line, retry once with 1MB
+  if ($eventsSeen -eq 0 -and $tailBytes -lt 1048576 -and $f.Length -gt $tailBytes) {
+    return Parse $f $source 1048576
+  }
+
+  $a.errors = $errs
+  if ($errs -ge 3 -and $a.kind -ne 'done') {
+    $a.kind = 'wait'
+    $a.now = "Stuck: $errs failed steps in a row"
+  }
+  $a.files = @($files.ToArray())
+  $a.log = @($log.ToArray() | Select-Object -Last 10)
+  return $a
+}
+
+function Get-Agents {
+  Update-DesktopStatus
+  $script:internalCount=0
+  $out = @()
+  $nowUtc = [DateTime]::UtcNow
+  $pending = @{}
+  foreach ($file in Get-ChildItem -LiteralPath $state -Filter '*.ask' -File) {
+    if (($nowUtc - $file.LastWriteTimeUtc).TotalSeconds -ge 90 -or $file.Name -notmatch '^(.+)\.([a-f0-9]{32})\.ask$') { continue }
+    $base = $matches[1]
+    try {
+      $detail = [IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json -ErrorAction Stop
+      if ($detail.requestId -ceq $matches[2] -and -not (Test-Path -LiteralPath "$state\$base.$($detail.requestId).answer")) {
+        if (!$pending.ContainsKey($base)) { $pending[$base] = @() }
+        $pending[$base] += $detail
+      }
+    } catch { continue }
+  }
+  foreach ($src in @(@('claude', (Join-Path $claude 'projects')), @('codex', (Join-Path $codex 'sessions')))) {
+    if (-not (Test-Path $src[1])) { continue }
+    foreach ($f in Get-ChildItem $src[1] -Recurse -Filter *.jsonl -File) {
+      $mtime = [IO.File]::GetLastWriteTimeUtc($f.FullName)
+      $live=if ($src[0] -eq 'codex') { $desktopRows[$f.Name] }
+      if ($live.internal -and !$pending.ContainsKey($f.BaseName)) { $script:internalCount++; continue }
+      $mark = Join-Path $state $f.BaseName
+      $seen=$mtime
+      if ($live.at) {
+        $turnTime=[DateTimeOffset]::FromUnixTimeMilliseconds($live.at).UtcDateTime
+        if ($turnTime -gt $seen) { $seen=$turnTime }
+      }
+      $hookTime=[IO.File]::GetLastWriteTimeUtc("$mark.hooked")
+      if ($hookTime -gt $seen) { $seen=$hookTime }
+      $age=[Math]::Max(0,($nowUtc-$seen).TotalSeconds)
+      $asking = (Test-Path "$mark.wait") -and ([IO.File]::GetLastWriteTimeUtc("$mark.wait") -ge $mtime.AddSeconds(-5))
+      if ($age -gt 1800 -and !$pending.ContainsKey($f.BaseName)) {
+        $cache.Remove($f.FullName)
+        continue
+      }
+
+      # Stay hidden if explicitly dismissed/fired until the file gets genuinely newer activity
+      $gone = "$mark.gone"
+      if (Test-Path $gone) {
+        $goneTime = [IO.File]::GetLastWriteTimeUtc($gone)
+        if ($seen -le $goneTime.AddSeconds(2)) { continue }
+        Remove-Item $gone -Force
+      }
+      $hiddenTs = $meta.hidden[$f.BaseName]
+      if ($hiddenTs) {
+        try {
+          if ($seen -le ([DateTime]::Parse($hiddenTs).ToUniversalTime().AddSeconds(2))) { continue }
+          $meta.hidden.Remove($f.BaseName)
+          Save-Meta
+        } catch {}
+      }
+
+      try {
+        $fi = New-Object IO.FileInfo $f.FullName
+        $len = $fi.Length
+        $old = $cache[$f.FullName]
+        if (-not $old -or $old.len -ne $len -or $old.mtime -ne $mtime.Ticks) {
+          $d = Parse $f $src[0]
+          if (!$d.tokens -and $old) {
+            foreach ($key in 'tokens','inTok','cacheTok','writeTok','outTok','usageScope','contextLimit','sessionTokens','rateUsed','rateReset','rateWindow','secondaryUsed','secondaryReset','secondaryWindow') {
+              $d[$key] = $old.data[$key]
+            }
+          }
+          if (-not $d.task -and $old) { $d.task = $old.data.task }
+          if (-not $d.cwd -and $old) { $d.cwd = $old.data.cwd; $d.project = $old.data.project }
+          if (-not $d.started -and $old) { $d.started = $old.data.started }
+          if (-not $d.branch -and $old) { $d.branch = $old.data.branch }
+          if (-not $d.model -and $old) { $d.model = $old.data.model }
+          $old = @{ len = $len; mtime = $mtime.Ticks; data = $d }
+          $cache[$f.FullName] = $old
+          if ($d.cwd) { Remember-Project $src[0] $d.cwd }
+        }
+        $a = $old.data.Clone()
+        if ($a.internal -and !$pending.ContainsKey($f.BaseName)) { $script:internalCount++; continue }
+        $a.age = [int]$age
+        $a.revision = [string]$mtime.Ticks
+        if ($a.threadId -and !$a.providerName -and $sessionTitles[$a.threadId]) { $a.providerName=$sessionTitles[$a.threadId] }
+        Set-TurnStatus $a $live $mtime
+        Set-OfficeName $a
+        if (Test-Path -LiteralPath "$mark.hooked") {
+          $a.hookAge=[int][Math]::Max(0,($nowUtc-$hookTime).TotalSeconds)
+          if (Test-Path -LiteralPath "$mark.event") {
+            $event=[IO.File]::ReadAllText("$mark.event")
+            if ($event -in 'UserPromptSubmit','Stop','PreToolUse','PostToolUse','PermissionRequest') { $a.lastHookEvent=$event }
+            if ($hookTime -gt $mtime -and (!$live -or $hookTime -gt $turnTime.AddSeconds(1))) {
+              if ($event -eq 'Stop') { $a.kind='done'; $a.now='Finished the turn'; $a.pending=$false }
+              elseif ($event -in 'UserPromptSubmit','PreToolUse','PostToolUse') {
+                $a.kind=if ($event -eq 'PreToolUse') { 'run' } else { 'think' }
+                $a.now='Turn in progress'
+              }
+            }
+          }
+          $a.hookVersion = [IO.File]::ReadAllText("$mark.hooked").Trim()
+          if ($a.hookVersion -ne '2.2') { $a.hookVersion = 'legacy' }
+        }
+        if (Test-Path -LiteralPath "$mark.pass") {
+          try {
+            $grant = [IO.File]::ReadAllText("$mark.pass") | ConvertFrom-Json -ErrorAction Stop
+            if ($grant.session -ceq $a.id -and $grant.cwd -ceq $a.cwd -and [DateTimeOffset]::Parse($grant.until) -gt [DateTimeOffset]::UtcNow) {
+              $a.grant = $grant
+            }
+          } catch {}
+        }
+        if ($meta.desks.ContainsKey($f.BaseName)) { $a.desk = $meta.desks[$f.BaseName] }
+
+        if ($asking) {
+          $a.kind = 'wait'
+          $a.now = "Waiting for your approval: $(Get-Content "$mark.wait" -TotalCount 1)"
+        } elseif ($age -gt 180 -and $a.kind -notin 'done','wait') {
+          $a.kind='quiet'
+          $a.now='No recent signal. Completion unconfirmed.'
+        }
+        $a.hooked = $null -ne $a.hookAge -and $a.hookAge -lt 1800
+        $old.current=$a
+        $a.queued = Test-Path -LiteralPath "$mark.msg"
+        if ($a.queued) {
+          $a.delivery=if ([IO.File]::GetLastWriteTimeUtc("$mark.msg") -lt $nowUtc.AddMinutes(-30)) { 'Expired' } else { 'Queued' }
+          $a.queued=($a.delivery -eq 'Queued')
+        } elseif (Test-Path -LiteralPath "$mark.receipt") {
+          try {
+            $receipt=[IO.File]::ReadAllText("$mark.receipt") | ConvertFrom-Json -ErrorAction Stop
+            if ($receipt.state -in 'Picked up','Expired') {
+              $a.delivery=$receipt.state; $a.deliveryAt=$receipt.at
+            }
+          } catch {}
+        }
+        if ($pending.ContainsKey($f.BaseName)) {
+          $a.kind = 'wait'
+          $a.requests = $pending[$f.BaseName]
+          $a.askDetail = $a.requests[0]
+          $a.ask = $a.askDetail.text
+          $a.now = 'Wants your approval'
+        }
+        $out += $a
+      } catch {
+        Write-Log "Get-Agents error on $($f.FullName): $($_.Exception.Message)"
+      }
+    }
+  }
+  return $out
+}
+
+$officeRoot = Split-Path -Parent $page
+. (Join-Path $PSScriptRoot 'local-checks.ps1')
+. (Join-Path $PSScriptRoot 'presence.ps1')
+. (Join-Path $PSScriptRoot 'operations.ps1')
+. (Join-Path $PSScriptRoot 'workflow.ps1')
+
+function Quote-Arg($s) {
+  if ("$s" -match '[\s"]') { return '"' + ("$s" -replace '"', '\"') + '"' }
+  return "$s"
+}
+
+function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $brief = $false) {
+  $exe = Find-Cli $source
+  if (-not $exe) { return "Could not find the '$source' CLI on PATH or standard install folders." }
+  if (-not $cwd -or -not (Test-Path -LiteralPath $cwd -PathType Container)) { return "Project folder not found: $cwd" }
+  $in = Join-Path $state "$([guid]::NewGuid()).prompt"
+  try { [IO.File]::WriteAllText($in, $text, $utf8NoBom) }
+  catch { return 'Could not prepare launch input.' }
+
+  $cliArgs = @()
+  $session = $id
+  if ($mode -and $source -eq 'codex') {
+    $cliArgs = @('exec','--ephemeral','--no-read-memories','--no-subagents','--web-search','disabled','--sandbox','read-only','--skip-git-repo-check','-')
+  } elseif ($mode -and $source -eq 'claude') {
+    $cliArgs = @('-p','--restricted','--no-session-persistence','--permission-mode','dontAsk','--disallowedTools','mcp__*','--tools','Read,Glob,Grep')
+  } elseif ($source -eq 'claude') {
+    $cliArgs += @('-p', '--permission-mode', 'acceptEdits')
+    if ($model -and $model -match '^[a-zA-Z0-9._-]+$') { $cliArgs += @('--model', $model) }
+    if ($id) { $cliArgs += @('--resume', $id) }
+    else {
+      $session = [guid]::NewGuid().ToString()
+      $cliArgs += @('--session-id', $session)
+    }
+  } else {
+    if ($id) {
+      $cliArgs += @('exec', 'resume', $id, '-c', 'sandbox_mode=workspace-write', '--skip-git-repo-check')
+      if ($model -and $model -match '^[a-zA-Z0-9._-]+$') { $cliArgs += @('-m', $model) }
+      $cliArgs += '-'
+    } else {
+      $cliArgs += @('exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check')
+      if ($model -and $model -match '^[a-zA-Z0-9._-]+$') { $cliArgs += @('-m', $model) }
+      $cliArgs += '-'
+    }
+  }
+
+  if ($brief -and $source -eq 'codex' -and !$id) {
+    $cliArgs = @($cliArgs[0..($cliArgs.Length-2)]) + @('--effort','low','--verbosity','low','-')
+  }
+  try {
+    $ext = [IO.Path]::GetExtension($exe).ToLowerInvariant()
+    # A bare "-" is rejected by Windows PowerShell -File. Codex also accepts
+    # a piped prompt when the positional prompt argument is omitted.
+    if ($ext -eq '.ps1' -and $cliArgs[-1] -eq '-') { $cliArgs = $cliArgs[0..($cliArgs.Length-2)] }
+    $argLine = ($cliArgs | ForEach-Object { Quote-Arg $_ }) -join ' '
+    if ($ext -eq '.cmd' -or $ext -eq '.bat') {
+      $argLine = '/d /s /c ""' + $exe + '" ' + $argLine + '"'
+      $exe = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    } elseif ($ext -eq '.ps1') {
+      $argLine = '-NoProfile -ExecutionPolicy Bypass -File "' + $exe + '" ' + $argLine
+      $exe = 'powershell.exe'
+    }
+    $proc = Start-Process $exe -ArgumentList $argLine -WorkingDirectory $cwd -RedirectStandardInput $in -RedirectStandardOutput "$in.out" -RedirectStandardError "$in.err" -WindowStyle Hidden -PassThru -ErrorAction Stop
+    $null = $proc.Handle
+    Add-Launch $proc $in $source $cwd $session $mode $target
+    return $null
+  } catch {
+    if (!$proc) { [IO.File]::Delete($in) }
+    Write-Log "Run error ($source in $cwd): $($_.Exception.Message)"
+    return "Could not start $source. Check the CLI and working folder."
+  }
+}
+
+function New-OfficeWorktree($cwd, $source) {
+  $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (!$git) { throw 'Git not found on PATH.' }
+  if (!(Test-Path -LiteralPath $cwd -PathType Container)) { throw 'Choose an existing repository folder.' }
+  $root = & $git.Source -C $cwd rev-parse --show-toplevel 2>$null
+  if ($LASTEXITCODE -ne 0 -or !$root) { throw 'Choose a Git repository with at least one commit.' }
+  $root = [IO.Path]::GetFullPath($root)
+  if ([IO.Path]::GetFullPath($cwd).TrimEnd('\') -ne $root.TrimEnd('\')) {
+    throw "Select the repository root for isolation: $root"
+  }
+  $tag = "$source-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+  $dest = "$root-$tag"
+  $branch = "office/$tag"
+  # Windows PowerShell wraps native stderr (including Git progress) in error records.
+  $ErrorActionPreference = 'Continue'
+  $result = & $git.Source -C $root worktree add --quiet -b $branch $dest HEAD 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "Git worktree failed: $(Short ($result -join ' ') 220)" }
+  return @{ cwd=$dest; branch=$branch }
+}
+
+function Queue-OfficeMessage($key,$body) {
+  $path="$key.msg"
+  if ([IO.File]::Exists($path) -and [IO.File]::GetLastWriteTimeUtc($path) -lt [DateTime]::UtcNow.AddMinutes(-30)) {
+    [IO.File]::Delete($path)
+  }
+  [IO.File]::AppendAllText($path,"$body`n",$utf8NoBom)
+}
+function Act($q) {
+  $action = "$($q.action)"
+  if ($action -eq 'workflow') { return Change-Workflow $q }
+  if ($action -eq 'localCheck') {
+    $paths=@()
+    if ($q.repeat) {
+      $prior=$launches | Where-Object { $_.view.key -ceq $q.repeat -and $_.view.role -ceq $q.role -and $_.view.cwd -eq $q.cwd -and $_.view.scoped } | Select-Object -First 1
+      if (!$prior.paths.Count) { return @{ok=$false;message='Check scope expired. Start a new check from Helpers.'} }
+      $paths=$prior.paths
+    }
+    return Start-LocalCheck @{cwd=$q.cwd;role=$q.role} $paths
+  }
+  if ($action -eq 'saveRules') {
+    $err = Save-Rules $q.rules
+    if ($err) { return @{ message = $err; ok = $false } }
+    Add-Activity 'auto' 'Rules' "Saved $($rules.Count) auto-approval rule(s)" '' ''
+    return @{ message = "Saved $($rules.Count) rule(s)."; ok = $true }
+  }
+
+  if ($action -eq 'hire') {
+    $cwd = "$($q.cwd)".Trim()
+    $source = "$($q.source)".Trim()
+    $text = "$($q.text)".Trim()
+    $model = "$($q.model)".Trim()
+    if (@('claude', 'codex') -notcontains $source -or -not $cwd -or -not $text) {
+      return 'Pick a provider, a valid folder, and a first task.'
+    }
+    $suffix = ''
+    if ($q.worktree -is [bool] -and $q.worktree) {
+      if (!(Find-Cli $source)) { return "Could not find the '$source' CLI." }
+      try { $tree = New-OfficeWorktree $cwd $source } catch { return $_.Exception.Message }
+      $cwd = $tree.cwd
+      $suffix = " Worktree $($tree.branch) at $cwd"
+    }
+    $quick = $q.brief -is [bool] -and $q.brief
+    $prompt = $text
+    if ($quick) {
+      $prompt = 'Small task. Read only relevant files, keep changes focused and run a targeted verification. Summarize the result and any remaining risk in at most 100 words. If the task requires a larger change, explain why and stop.' + [Environment]::NewLine + $text
+    }
+    $err = Run $source $cwd $null $prompt $model '' '' $quick
+    if ($err) { return "$err$suffix" }
+    $launches[0].view.brief = $quick
+    Remember-Project $source $cwd
+    $projName = Split-Path $cwd -Leaf
+    Add-Activity 'hire' 'New agent' (Short $text 90) $projName $source
+    return "Launch requested. Check Review for status.$suffix"
+  }
+
+  if ($action -eq 'broadcast') {
+    $text = "$($q.text)".Trim()
+    if (-not $text) { return 'Type a message to broadcast.' }
+    $count = 0
+    foreach ($a in (Get-Agents)) {
+      if ($a.sub -or -not $a.hooked -or $a.kind -in 'done','quiet') { continue }
+      if ($q.cwd -and $q.cwd -ne $a.cwd) { continue }
+      if ($null -ne $q.recipients -and $q.recipients -notcontains $a.id) { continue }
+      $bk = Join-Path $state $a.sessionKey
+      Queue-OfficeMessage $bk $text
+      $count++
+    }
+    if ($count -eq 0) { return 'No active hooked agents to receive the broadcast.' }
+    Add-Activity 'broadcast' "Leads ($count)" (Short $text 90) "$($q.cwd)" ''
+    return "Broadcast queued for $count active agent(s)."
+  }
+
+  $c = $cache["$($q.id)"]
+  if (-not $c) { return 'That agent is gone.' }
+  $base = [IO.Path]::GetFileNameWithoutExtension($q.id)
+  $k = Join-Path $state $base
+  $label = Get-OfficeName $base
+  $proj = $c.data.project
+  $src = $c.data.source
+
+  if ($action -eq 'sessionPass') {
+    $current=if ($c.current) { $c.current } else { $c.data }
+    return Set-SessionPass $current $k $q
+  }
+  if ($action -eq 'review') {
+    $current=if ($c.current) { $c.current } else { $c.data }
+    return Start-OfficeReview $current $q
+  }
+  if ($action -in 'allow','deny') {
+    $rid = "$($q.requestId)"
+    if ($rid -cnotmatch '^[a-f0-9]{32}$') { return 'Reload the office to review this request.' }
+    $askFile = "$k.$rid.ask"
+    $answerFile = "$k.$rid.answer"
+    if (-not (Test-Path -LiteralPath $askFile) -or ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($askFile)).TotalSeconds -ge 90) {
+      return 'Request expired. Check the original session.'
+    }
+    $reason = if ("$($q.reason)".Trim()) { "$($q.reason)".Trim() } else { 'Denied from Agent Office' }
+    $payload = ConvertTo-Json @{ behavior=$action; message=$reason } -Compress
+    try {
+      [IO.File]::WriteAllText("$answerFile.tmp",$payload,$utf8NoBom)
+      [IO.File]::Move("$answerFile.tmp",$answerFile)
+    } catch { return 'Unable to queue this decision. Refresh the office.' }
+    if ($action -eq 'deny') {
+      Add-Activity 'deny' $label "Denied: $(Short $reason 70)" $proj $src
+      return 'Denial queued.'
+    }
+    Add-Activity 'allow' $label 'Approval queued' $proj $src
+    return 'Approval queued.'
+  }
+  switch ($action) {
+    'msg' {
+      $text = "$($q.text)".Trim()
+      if (-not $text) { return 'Type a message first.' }
+      Queue-OfficeMessage $k $text
+      Add-Activity 'msg' $label (Short $text 90) $proj $src
+      'Queued. It arrives at the next step.'
+    }
+    'rename' {
+      $name = Short "$($q.name)" 28
+      if ($name) { $meta.names[$base] = $name } else { $meta.names.Remove($base) }
+      Save-Meta
+      Add-Activity 'rename' $(if ($name) { $name } else { $label }) 'Renamed agent' $proj $src
+      if ($name) { "Renamed to $name." } else { 'Reset to default name.' }
+    }
+    'openFolder' {
+      $cwd = $c.data.cwd
+      if (-not $cwd -or -not (Test-Path -LiteralPath $cwd -PathType Container)) { return 'Folder not found.' }
+      Start-Process 'explorer.exe' -ArgumentList "`"$cwd`"" | Out-Null
+      "Opened folder $proj."
+    }
+    'openTerminal' {
+      $cwd = $c.data.cwd
+      if (-not $cwd -or -not (Test-Path -LiteralPath $cwd -PathType Container)) { return 'Folder not found.' }
+      $wt = Get-Command 'wt.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($wt) {
+        Start-Process $wt.Source -ArgumentList @('-d', "`"$cwd`"") | Out-Null
+      } else {
+        Start-Process 'powershell.exe' -WorkingDirectory $cwd | Out-Null
+      }
+      "Opened terminal in $proj."
+    }
+    'gitDiff' {
+      $cwd = $c.data.cwd
+      if (-not $cwd -or -not (Test-Path -LiteralPath $cwd -PathType Container)) { return @{ message = 'Folder not found.'; diff = '' } }
+      $git = Get-Command 'git' -ErrorAction SilentlyContinue | Select-Object -First 1
+      if (-not $git) { return @{ message = 'git not found on PATH.'; diff = '' } }
+      try {
+        $stat = (& $git.Source -C $cwd status -sb 2>&1) -join "`n"
+        if ($LASTEXITCODE -ne 0) { return @{ message = $stat; diff = '' } }
+        $dstat = (& $git.Source -C $cwd diff --no-ext-diff --no-textconv --stat 2>&1) -join "`n"
+        $unstaged = (& $git.Source -C $cwd diff --no-ext-diff --no-textconv --no-color 2>&1) -join "`n"
+        $staged = (& $git.Source -C $cwd diff --cached --no-ext-diff --no-textconv --no-color 2>&1) -join "`n"
+        $patch = "## Staged`n$staged`n`n## Unstaged`n$unstaged"
+        if ($patch.Length -gt 16000) { $patch = $patch.Substring(0, 16000) + "`n... (truncated)" }
+        $combined = "$stat`n`n$dstat`n`n$patch".Trim()
+        if (-not $combined) { $combined = 'Clean working tree.' }
+        @{ message = "Loaded git diff for $proj."; diff = $combined; branch = $c.data.branch; cwd = $cwd }
+      } catch {
+        @{ message = "git error: $($_.Exception.Message)"; diff = '' }
+      }
+    }
+    'fire' {
+      [IO.File]::WriteAllText("$k.fire", '', $utf8NoBom)
+      [IO.File]::WriteAllText("$k.gone", [DateTime]::UtcNow.ToString('o'), $utf8NoBom)
+      Remove-Item "$k.msg" -Force
+      $tokK = [Math]::Round(($c.data.tokens / 1000.0), 1)
+      Add-Activity 'fire' $label "Fired · shift: ${tokK}k tok, $($c.data.toolCount) tools" $proj $src
+      'Fired.'
+    }
+    'dismiss' {
+      $meta.hidden[$base] = [DateTime]::UtcNow.ToString('o')
+      Save-Meta
+      $tokK = [Math]::Round(($c.data.tokens / 1000.0), 1)
+      Add-Activity 'dismiss' $label "Dismissed · shift: ${tokK}k tok, $($c.data.toolCount) tools" $proj $src
+      'Dismissed.'
+    }
+    'resume' {
+      if ($c.current -and ($c.current.kind -ne 'done' -or $c.current.sub)) { return 'Only a finished lead can be resumed.' }
+      $id = [regex]::Match($base, '[0-9a-f]{8}-[0-9a-f-]{27}$').Value
+      if (-not $id) { return 'This one cannot be restarted.' }
+      Remove-Item "$k.fire", "$k.gone" -Force
+      if ($meta.hidden.ContainsKey($base)) { $meta.hidden.Remove($base); Save-Meta }
+      $err = Run $c.data.source $c.data.cwd $id "$($q.text)" "$($q.model)"
+      if ($err) { return $err }
+      Add-Activity 'resume' $label (Short "$($q.text)" 90) $proj $src
+      'Resume requested. Check Review for status.'
+    }
+    default { 'Unknown action.' }
+  }
+}
+
+function Read-HttpRequest($stream) {
+  $ms = New-Object IO.MemoryStream
+  $buf = New-Object byte[] 4096
+  $headerEnd = -1
+  while ($headerEnd -lt 0) {
+    $n = $stream.Read($buf, 0, $buf.Length)
+    if ($n -le 0) { return $null }
+    $ms.Write($buf, 0, $n)
+    $arr = $ms.ToArray()
+    for ($i = 0; $i -le $arr.Length - 4; $i++) {
+      if ($arr[$i] -eq 13 -and $arr[$i+1] -eq 10 -and $arr[$i+2] -eq 13 -and $arr[$i+3] -eq 10) {
+        $headerEnd = $i
+        break
+      }
+    }
+    if ($arr.Length -gt 65536 -and $headerEnd -lt 0) { return $null }
+  }
+  $all = $ms.ToArray()
+  $headText = [Text.Encoding]::ASCII.GetString($all, 0, $headerEnd)
+  $lines = $headText -split "`r`n"
+  if ($lines.Count -lt 1) { return $null }
+  $parts = $lines[0] -split ' '
+  if ($parts.Count -lt 2) { return $null }
+  $headers = @{}
+  for ($i = 1; $i -lt $lines.Count; $i++) {
+    $idx = $lines[$i].IndexOf(':')
+    if ($idx -gt 0) {
+      $headers[$lines[$i].Substring(0, $idx).Trim().ToLowerInvariant()] = $lines[$i].Substring($idx + 1).Trim()
+    }
+  }
+  $contentLen = 0
+  if ($headers.ContainsKey('content-length')) {
+    [void][int]::TryParse($headers['content-length'], [ref]$contentLen)
+  }
+  if ($contentLen -gt 2097152) { return $null }
+  $bodyStart = $headerEnd + 4
+  $already = $all.Length - $bodyStart
+  $bodyBytes = New-Object byte[] $contentLen
+  if ($already -gt 0) {
+    $copyLen = [Math]::Min($already, $contentLen)
+    [Array]::Copy($all, $bodyStart, $bodyBytes, 0, $copyLen)
+  } else {
+    $copyLen = 0
+  }
+  while ($copyLen -lt $contentLen) {
+    $n = $stream.Read($bodyBytes, $copyLen, $contentLen - $copyLen)
+    if ($n -le 0) { break }
+    $copyLen += $n
+  }
+  $rawPath = $parts[1]
+  $qIdx = $rawPath.IndexOf('?')
+  $cleanPath = if ($qIdx -ge 0) { $rawPath.Substring(0, $qIdx) } else { $rawPath }
+  return @{
+    method = $parts[0].ToUpperInvariant()
+    path = $cleanPath
+    headers = $headers
+    body = if ($contentLen -gt 0) { [Text.Encoding]::UTF8.GetString($bodyBytes, 0, $copyLen) } else { '' }
+  }
+}
+
+function Send-HttpResponse($stream, $statusCode, $statusText, $contentType, $bodyText) {
+  $bodyBytes = if ($bodyText) { [Text.Encoding]::UTF8.GetBytes($bodyText) } else { New-Object byte[] 0 }
+  $hdr = "HTTP/1.1 $statusCode $statusText`r`n"
+  if ($contentType) { $hdr += "Content-Type: $contentType`r`n" }
+  $hdr += "Content-Length: $($bodyBytes.Length)`r`n"
+  $hdr += "X-Content-Type-Options: nosniff`r`n"
+  $hdr += "X-Frame-Options: DENY`r`n"
+  $hdr += "Cache-Control: no-store`r`n"
+  $hdr += "Connection: close`r`n`r`n"
+  $hdrBytes = [Text.Encoding]::ASCII.GetBytes($hdr)
+  $stream.Write($hdrBytes, 0, $hdrBytes.Length)
+  if ($bodyBytes.Length -gt 0) { $stream.Write($bodyBytes, 0, $bodyBytes.Length) }
+  $stream.Flush()
+}
+
+$listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, $Port)
+try {
+  $listener.Start()
+} catch {
+  Write-Log "TcpListener start failed on $url : $($_.Exception.Message)"
+  if (-not $NoBrowser) { Start-Process $url }
+  exit 1
+}
+
+if ($Tray) {
+  try { . (Join-Path $PSScriptRoot 'tray.ps1') }
+  catch { Write-Log "Tray unavailable: $($_.Exception.Message)"; $trayIcon=$null }
+}
+if (-not $NoBrowser) { Start-Process $url }
+Write-Host "Agent Office v$version is open at $url"
+$nextLaunchCheck = [DateTime]::MinValue
+
+try {
+  while ($true) {
+    if ($launches.Count -and [DateTime]::UtcNow -ge $nextLaunchCheck) {
+      Update-Launches @()
+      $nextLaunchCheck = [DateTime]::UtcNow.AddSeconds(3)
+    }
+    if ($workflow.watched.Count -and [DateTime]::UtcNow -ge $nextObservation) {
+      try { Observe-OfficeTurns @(Get-Agents) } catch { $nextObservation=[DateTime]::UtcNow.AddSeconds(15); Write-Log "Observation: $($_.Exception.Message)" }
+    }
+    if ($verifyDue.Count) { Invoke-DueChecks }
+    if ($trayIcon) {
+      try { Update-OfficeTray } catch { Write-Log "Tray: $($_.Exception.Message)" }
+      if ($trayState.quit) { break }
+      if (!$listener.Pending()) { Start-Sleep -Milliseconds 75; continue }
+    } elseif (($launches.Count -or $workflow.watched.Count) -and !$listener.Pending()) { Start-Sleep -Milliseconds 120; continue }
+    $client = $null
+    try {
+      $client = $listener.AcceptTcpClient()
+      $client.ReceiveTimeout = 5000
+      $client.SendTimeout = 5000
+      $stream = $client.GetStream()
+      $req = Read-HttpRequest $stream
+      if (-not $req) { continue }
+
+      $path = $req.path
+      $status = 200
+      $statusText = 'OK'
+      $type = 'application/json; charset=utf-8'
+      $body = ''
+
+      if ($req.headers['host'] -notin "127.0.0.1:$Port","localhost:$Port") {
+        $status = 403; $statusText = 'Forbidden'; $body = '{}'
+      } elseif ($path -eq '/favicon.ico') {
+        $status = 204; $statusText = 'No Content'; $type = $null
+      } elseif ($path -eq '/health') {
+        $lastHook = $null
+        $lhFile = Join-Path $state 'last-hook'
+        if (Test-Path $lhFile) { $lastHook = ([IO.File]::ReadAllText($lhFile)).Trim() }
+        $body = ConvertTo-Json @{
+          ok = $true
+          version = $version
+          uptimeSec = [int]([DateTime]::UtcNow - $startedAt).TotalSeconds
+          claudeCli = [bool](Find-Cli 'claude')
+          codexCli = [bool](Find-Cli 'codex')
+          lastHook = $lastHook
+        } -Compress
+      } elseif ($path -eq '/state' -and $req.headers['x-office-token'] -cne $token) {
+        $status = 403; $statusText = 'Forbidden'; $body = '{}'
+      } elseif ($path -eq '/state') {
+        [IO.File]::WriteAllText((Join-Path $state 'office-open'), '', $utf8NoBom)
+        Ingest-AutoLog
+        $agents = @(Get-Agents)
+        Observe-OfficeTurns $agents
+        Update-Launches $agents
+        $lastHook = $null
+        $lhFile = Join-Path $state 'last-hook'
+        if (Test-Path $lhFile) { $lastHook = ([IO.File]::ReadAllText($lhFile)).Trim() }
+        $body = ConvertTo-Json @{
+          version = $version
+          agents = $agents
+          workflow = $workflow
+          coverage = @($coverage.Values)
+          launches = @($launches | ForEach-Object { $_.view })
+          tray = [bool]$trayIcon
+          presence = @{mode=$desktopMode;internal=$internalCount}
+          integration = Get-OfficeIntegration
+          localFolders = @(Get-LocalFolders)
+          projects = @($meta.projects | Sort-Object { $_.lastSeen } -Descending)
+          activity = @($activity.ToArray())
+          rules = @($rules)
+          clis = @{
+            claude = [bool](Find-Cli 'claude')
+            codex = [bool](Find-Cli 'codex')
+          }
+          lastHook = $lastHook
+        } -Depth 7 -Compress
+      } elseif ($path -eq '/cmd') {
+        # Orders need the secret that only this page holds, so other websites cannot send them.
+        $tokHeader = $req.headers['x-office-token']
+        if ($req.method -eq 'POST' -and $tokHeader -ceq $token) {
+          $q = $req.body | ConvertFrom-Json -ErrorAction Stop
+          $res = Act $q
+          if ($res -is [hashtable]) {
+            $body = ConvertTo-Json $res -Depth 5 -Compress
+          } else {
+            $body = ConvertTo-Json @{ message = "$res" } -Compress
+          }
+        } else {
+          $status = 403; $statusText = 'Forbidden'; $body = '{}'
+        }
+      } else {
+        $type = 'text/html; charset=utf-8'
+        $body = [IO.File]::ReadAllText($page, [Text.Encoding]::UTF8).Replace('__TOKEN__', $token)
+      }
+
+      Send-HttpResponse $stream $status $statusText $type $body
+    } catch {
+      Write-Log "Request error: $($_.Exception.Message)"
+    } finally {
+      if ($client) {
+        try { $client.Close() } catch {}
+      }
+    }
+  }
+} finally {
+  try { $listener.Stop() } catch {}
+  if ($trayIcon) {
+    $trayIcon.Visible = $false
+    $trayIcon.Dispose()
+    $trayMenu.Dispose()
+    if ($trayState.restart) {
+      $argsLine = '-NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Tray -NoBrowser -Port ' + $Port
+      Start-Process powershell.exe -ArgumentList $argsLine -WindowStyle Hidden
+    }
+  }
+}

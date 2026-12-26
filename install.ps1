@@ -1,0 +1,69 @@
+# One-step install (or -Uninstall). Copies Agent Office to a stable folder, so this download can be deleted.
+param(
+  [switch]$Uninstall,
+  [switch]$NoLaunch,
+  [switch]$StartAtLogin,
+  [switch]$NoStartup
+)
+$ErrorActionPreference = 'Stop'
+$to = Join-Path $env:LOCALAPPDATA 'AgentOffice'
+$startup = [Environment]::GetFolderPath('Startup')
+$link = Join-Path $startup 'Agent Office.lnk'
+$menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Crewfloor.lnk'
+if ($NoStartup -and $StartAtLogin) { throw 'Choose one startup option.' }
+$shell = New-Object -ComObject WScript.Shell
+
+# Stop only this installation or its workspace preview.
+$servers = @((Join-Path $to 'office.ps1'), (Join-Path $PSScriptRoot 'office.ps1'))
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+  Where-Object {
+    $_.ProcessId -ne $PID -and $_.CommandLine -match '(?i)-File\s+"([^"]+)"' -and $servers -contains $matches[1]
+  } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+function Remove-OfficeLink($file) {
+  if (Test-Path -LiteralPath $file) {
+    $old=$shell.CreateShortcut($file)
+    if ($old.Arguments.Contains((Join-Path $to 'office.ps1'))) { Remove-Item -LiteralPath $file }
+  }
+}
+if ($Uninstall) {
+  Remove-OfficeLink $link
+  Remove-OfficeLink $menu
+  if (Test-Path (Join-Path $to 'install-hooks.ps1')) {
+    & (Join-Path $to 'install-hooks.ps1') -Remove
+  }
+  if (Test-Path $to) {
+    Remove-Item $to -Recurse -Force
+  }
+  Write-Host 'Agent Office removed.'
+  return
+}
+
+New-Item $to -ItemType Directory -Force | Out-Null
+foreach ($f in 'office.ps1', 'operations.ps1', 'local-checks.ps1', 'presence.ps1', 'workflow.ps1', 'codex-status.cjs', 'tray.ps1', 'index.html', 'hook.ps1', 'install-hooks.ps1', 'install.ps1') {
+  Copy-Item (Join-Path $PSScriptRoot $f) $to -Force
+}
+Unblock-File "$to\*"
+& (Join-Path $to 'install-hooks.ps1')
+
+$s = $shell.CreateShortcut($menu)
+$s.TargetPath = 'powershell.exe'
+$s.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$to\office.ps1`" -Tray"
+$s.WindowStyle = 7
+$s.Save()
+if ($StartAtLogin) { Copy-Item -LiteralPath $menu -Destination $link -Force }
+if ($NoStartup) { Remove-OfficeLink $link }
+Write-Host "Start menu: Crewfloor. Run at sign-in: $(Test-Path -LiteralPath $link)"
+
+if (-not $NoLaunch) {
+  Start-Process powershell.exe -ArgumentList $s.Arguments -WindowStyle Hidden
+}
+
+$hasClaude = [bool](Get-Command claude -ErrorAction SilentlyContinue)
+$hasCodex = [bool](Get-Command codex -ErrorAction SilentlyContinue)
+Write-Host ''
+Write-Host 'Agent Office installed -> http://127.0.0.1:8787'
+Write-Host "  Claude CLI on PATH: $hasClaude"
+Write-Host "  Codex CLI on PATH:  $hasCodex"
+Write-Host '  Next steps: in Codex type /hooks and trust Agent Office hooks; restart open sessions; press "Alerts" in the page.'

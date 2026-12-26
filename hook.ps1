@@ -1,0 +1,195 @@
+# Runs on Claude Code and Codex hook events and carries your orders from Agent Office.
+param([ValidatePattern('^[0-9a-f]{32}$')][string]$Probe)
+$ErrorActionPreference = 'SilentlyContinue'
+$rawIn = (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd()
+if (-not $rawIn) { exit 0 }
+$j = $rawIn | ConvertFrom-Json
+if (-not $j -or -not $j.transcript_path) { exit 0 }
+
+$dir = Join-Path $HOME '.agent-office'
+if ($Probe) {
+  if ($j.hook_event_name -ne 'PostToolUse' -or $j.transcript_path -ne 'probe.jsonl') { exit 1 }
+  $dir=Join-Path ([IO.Path]::GetTempPath()) "AgentOffice-probe-$Probe"
+}
+[void](New-Item $dir -ItemType Directory -Force)
+$utf8NoBom = New-Object Text.UTF8Encoding($false)
+$k = Join-Path $dir ([IO.Path]::GetFileNameWithoutExtension($j.transcript_path))
+$e = "$($j.hook_event_name)"
+$isCodex = ($j.transcript_path -match 'rollout-')
+
+function Say($o) {
+  $b = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $o -Depth 6 -Compress))
+  $s = [Console]::OpenStandardOutput()
+  $s.Write($b, 0, $b.Length)
+  $s.Flush()
+}
+function Take($f) {
+  if (Test-Path $f) {
+    $t = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8)
+    Remove-Item $f -Force
+    return $t.Trim()
+  }
+  return $null
+}
+
+# Atomically claim this batch. New messages go into a new queue file.
+function Receive-OfficeMessage {
+  if ($Probe) { return Take "$k.msg" }
+  if (!(Test-Path -LiteralPath "$k.msg")) { return }
+  $message=$null
+  $batch="$k.$([guid]::NewGuid().ToString('N')).reading"
+  try { [IO.File]::Move("$k.msg",$batch) } catch { return }
+  try {
+    $sent=[IO.File]::GetLastWriteTimeUtc($batch)
+    $outcome='Expired'
+    if ($sent -gt [DateTime]::UtcNow.AddMinutes(-30)) {
+      $message=[IO.File]::ReadAllText($batch,[Text.Encoding]::UTF8).Trim()
+      if ($message) { $outcome='Picked up' }
+    }
+    $receipt=@{state=$outcome;event=$e;at=[DateTime]::UtcNow.ToString('o')}
+    [IO.File]::WriteAllText("$k.receipt",($receipt | ConvertTo-Json -Compress),$utf8NoBom)
+    if ($message) { return $message }
+  } finally { [IO.File]::Delete($batch) }
+}
+
+function Get-SessionPass($command) {
+  $passFile = "$k.pass"
+  if (!(Test-Path -LiteralPath $passFile)) { return }
+  try {
+    $pass = [IO.File]::ReadAllText($passFile) | ConvertFrom-Json -ErrorAction Stop
+    if ($pass.session -ceq $j.transcript_path -and $pass.cwd -ceq $j.cwd -and
+        [DateTimeOffset]::Parse($pass.until) -gt [DateTimeOffset]::UtcNow -and
+        $pass.commands -ccontains $command) {
+      return @{command="Session / $command"}
+    }
+  } catch {}
+}
+
+function Test-AutoRule($toolName, $x) {
+  # Only an exact Bash command in an explicitly trusted folder can match.
+  if ($toolName -cne 'Bash' -or $x.command -isnot [string] -or -not $j.cwd) { return }
+  if (@('git status','git diff --stat','git log -1 --oneline') -cnotcontains $x.command) { return }
+  foreach ($field in $x.PSObject.Properties.Name) {
+    if (@('command','description','timeout') -cnotcontains $field) { return }
+  }
+  $sessionRule = Get-SessionPass $x.command
+  if ($sessionRule) { return $sessionRule }
+  $rulesFile = Join-Path $dir 'rules.json'
+  if (-not (Test-Path -LiteralPath $rulesFile)) { return }
+  try {
+    $rules = [IO.File]::ReadAllText($rulesFile) | ConvertFrom-Json -ErrorAction Stop
+    foreach ($r in @($rules)) {
+      if ($r.enabled -is [bool] -and $r.enabled -and $r.command -ceq $x.command -and $r.cwd -ceq $j.cwd) { return $r }
+    }
+  } catch {}
+}
+
+# Heartbeat marker for this agent session + global last-hook timestamp
+if (!$Probe) { [IO.File]::WriteAllText("$k.event", $e, $utf8NoBom) }
+[IO.File]::WriteAllText("$k.hooked", '2.2', $utf8NoBom)
+if ($e -in 'Stop','UserPromptSubmit','Interrupt') { Remove-Item -LiteralPath "$k.pass" -Force }
+[IO.File]::WriteAllText((Join-Path $dir 'last-hook'), [DateTime]::UtcNow.ToString('o'), $utf8NoBom)
+
+if ($e -eq 'PermissionRequest') {
+  $toolName = if ($j.tool_name) { "$($j.tool_name)" } else { 'Tool' }
+  $x = $j.tool_input
+  $cmdText = if ($x -and $x.command) {
+    if ($x.command -is [array]) { $x.command -join ' ' } else { "$($x.command)" }
+  } elseif ($x -and $x.file_path) {
+    "$($x.file_path)"
+  } elseif ($x) {
+    ($x | ConvertTo-Json -Depth 4 -Compress)
+  } else {
+    ''
+  }
+
+  # Auto-triage safe approval rules before interrupting the user
+  $matched = Test-AutoRule $toolName $x
+  if ($matched) {
+    $logLine = "$([DateTime]::UtcNow.ToString('o'))|$([IO.Path]::GetFileNameWithoutExtension($j.transcript_path))|$($matched.command)|${toolName}: $($cmdText -replace '[\r\n|]+',' ')`r`n"
+    [IO.File]::AppendAllText((Join-Path $dir 'auto-approved.log'), $logLine, $utf8NoBom)
+    Say @{ hookSpecificOutput = @{ hookEventName = $e; decision = @{ behavior = 'allow' } } }
+    exit 0
+  }
+
+  [IO.File]::WriteAllText("$k.wait", $toolName, $utf8NoBom)
+  $beat = Join-Path $dir 'office-open'
+  # Only hold the request while the office page is open, for up to 90 seconds.
+  if ((Test-Path $beat) -and ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($beat)).TotalSeconds -lt 10) {
+    $requestId = [guid]::NewGuid().ToString('N')
+    $askFile = "$k.$requestId.ask"
+    $answerFile = "$k.$requestId.answer"
+    $askObj = @{
+      requestId = $requestId
+      tool = $toolName
+      text = if ($toolName -eq 'apply_patch' -and $x.command -is [string]) { 'apply_patch' } else { "${toolName}: $cmdText" }
+      file = if ($x -and $x.file_path) { "$($x.file_path)" } else { '' }
+      oldStr = if ($x -and $x.old_string) { "$($x.old_string)" } else { '' }
+      newStr = if ($x -and $x.new_string) { "$($x.new_string)" } else { '' }
+      content = if ($x -and $x.content) { "$($x.content)" } else { '' }
+      patch = if ($toolName -eq 'apply_patch' -and $x.command -is [string]) { "$($x.command)" } elseif ($x -and $x.patch) { "$($x.patch)" } else { '' }
+      ts = [DateTime]::UtcNow.ToString('o')
+    }
+    foreach ($key in 'content','oldStr','newStr','patch','text') {
+      if ($askObj[$key].Length -gt 16000) {
+        $askObj[$key] = $askObj[$key].Substring(0,16000)
+        $askObj.truncated = $true
+      }
+    }
+    [IO.File]::WriteAllText($askFile, (ConvertTo-Json $askObj -Depth 4 -Compress), $utf8NoBom)
+    $ansRaw = $null
+    for ($i = 0; $i -lt 180 -and -not $ansRaw; $i++) {
+      $ansRaw = Take $answerFile
+      if (($i % 6) -eq 0 -and ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($beat)).TotalSeconds -gt 12) { break }
+      if (-not $ansRaw) { Start-Sleep -Milliseconds 500 }
+    }
+    Remove-Item -LiteralPath $askFile -Force
+    if ($ansRaw) {
+      $behavior = $null
+      $reason = 'Denied from Agent Office'
+      try {
+        $parsed = $ansRaw | ConvertFrom-Json -ErrorAction Stop
+        $behavior = "$($parsed.behavior)"
+        if ($parsed.message) { $reason = "$($parsed.message)" }
+      } catch { $behavior = $null }
+      if ($behavior -eq 'allow' -or $behavior -eq 'deny') {
+        Remove-Item "$k.wait" -Force
+        $d = @{ behavior = $behavior }
+        if ($behavior -eq 'deny') { $d.message = $reason }
+        Say @{ hookSpecificOutput = @{ hookEventName = $e; decision = $d } }
+      }
+    }
+  }
+  exit 0
+}
+
+Remove-Item "$k.wait" -Force
+
+if ($e -eq 'UserPromptSubmit') {
+  Remove-Item "$k.fire" -Force
+} elseif ($e -eq 'PreToolUse' -and (Test-Path "$k.fire")) {
+  $why = 'The user dismissed this agent from Agent Office. Stop now and do not call more tools.'
+  if ($isCodex) {
+    Say @{ hookSpecificOutput = @{ hookEventName = $e; permissionDecision = 'deny'; permissionDecisionReason = $why } }
+  } else {
+    Say @{ continue = $false; stopReason = $why }
+  }
+} elseif ($e -eq 'Stop') {
+  $m = $null
+  if (Test-Path "$k.fire") {
+    Remove-Item "$k.fire", "$k.msg" -Force
+  } else {
+    $m = Receive-OfficeMessage
+  }
+  if ($m) {
+    Say @{ decision = 'block'; reason = $m }
+  } else {
+    Say @{}
+  }
+} elseif ($e -like 'PostToolUse*') {
+  $m = Receive-OfficeMessage
+  if ($m) {
+    Say @{ hookSpecificOutput = @{ hookEventName = $e; additionalContext = "The user sent this from their Agent Office dashboard: $m" } }
+  }
+}
+exit 0

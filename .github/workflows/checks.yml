@@ -1,0 +1,22 @@
+name: Office checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check the local turn adapter
+        run: node tests/desktop.test.cjs
+      - name: Check JavaScript and simulate foot traffic
+        run: node tests/office.test.cjs
+      - name: Check change detection and targeted workers
+        shell: powershell
+        run: ./tests/verification.ps1
+      - name: Check Windows PowerShell, hooks and isolated Git worktrees
+        shell: powershell
+        run: ./tests/smoke.ps1
