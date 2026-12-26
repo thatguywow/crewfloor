@@ -1,13 +1,14 @@
-﻿# Agent Office v2: local mission control server for Claude Code and Codex agents.
+﻿# Crewfloor v2: local mission control server for Claude Code and Codex agents.
 # Listens on localhost only and sends nothing to any external server.
 param(
   [int]$Port = $(if ($env:AGENT_OFFICE_PORT) { [int]$env:AGENT_OFFICE_PORT } else { 8787 }),
   [switch]$NoBrowser,
+  [switch]$PrintLink,
   [switch]$Tray
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
-$version = '2.7.1'
+$version = '2.8.0-rc.1'
 $startedAt = [DateTime]::UtcNow
 $url = "http://127.0.0.1:$Port/"
 $page = Join-Path $PSScriptRoot 'index.html'
@@ -805,7 +806,7 @@ function Act($q) {
     if (-not (Test-Path -LiteralPath $askFile) -or ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($askFile)).TotalSeconds -ge 90) {
       return 'Request expired. Check the original session.'
     }
-    $reason = if ("$($q.reason)".Trim()) { "$($q.reason)".Trim() } else { 'Denied from Agent Office' }
+    $reason = if ("$($q.reason)".Trim()) { "$($q.reason)".Trim() } else { 'Denied from Crewfloor' }
     $payload = ConvertTo-Json @{ behavior=$action; message=$reason } -Compress
     try {
       [IO.File]::WriteAllText("$answerFile.tmp",$payload,$utf8NoBom)
@@ -924,10 +925,11 @@ function Read-OfficeClient($pending) {
   return $pending.request
 }
 
-function Open-OfficePage {
+function Open-OfficePage([switch]$PrintOnly) {
   # Only a local launch supplies a short-lived, single-use pairing code.
   $code=[guid]::NewGuid().ToString('N')
   $pairings[$code]=[DateTime]::UtcNow.AddSeconds(90)
+  if ($PrintOnly) { Write-Output ($url+'#connect='+$code); return }
   Start-Process ($url+'#connect='+$code)
 }
 
@@ -952,7 +954,7 @@ try {
   $listener.Start()
 } catch {
   Write-Log "TcpListener start failed on $url : $($_.Exception.Message)"
-  if (!$NoBrowser) {
+  if (!$NoBrowser -and !$PrintLink) {
     try {
       $existing=[Threading.EventWaitHandle]::OpenExisting($signalName)
       [void]$existing.Set()
@@ -970,8 +972,9 @@ if ($Tray) {
   try { . (Join-Path $PSScriptRoot 'tray.ps1') }
   catch { Write-Log "Tray unavailable: $($_.Exception.Message)"; $trayIcon=$null }
 }
-if (!$NoBrowser) { Open-OfficePage }
-Write-Host "Agent Office v$version is open at $url"
+if ($PrintLink) { Open-OfficePage -PrintOnly }
+elseif (!$NoBrowser) { Open-OfficePage }
+Write-Host "Crewfloor v$version is open at $url"
 $nextLaunchCheck = [DateTime]::MinValue
 
 try {

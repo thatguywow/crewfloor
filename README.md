@@ -49,7 +49,7 @@ The connection badge opens **Review → Connection details**. Activity and comma
 - **Finished** follows a terminal event such as completion or interruption. The agent card describes the outcome. **Needs help** covers approval requests and errors. The office excludes internal Codex guardian reviews from the roster and keeps named project subagents visible.
 - **Codex desktop** opens `state_5.sqlite` and `thread_history_1.sqlite` read-only under the Codex home. Alongside names, roles, statuses, types and timestamps, the adapter queries only paths from `fileChange` items. Message bodies and patch contents stay out of the query. Transcripts still supply available task, tool and usage data. If the desktop schema changes or the adapter is unavailable, the office falls back to transcripts.
 - **Projects → File ownership** shows which agents recently edited each file. Quiet and finished agents remain visible as history. Edits made through shell commands may be missing, so check the diff before assigning overlapping work.
-- **No hook** means the office has no recent hook signal for this session. In the interactive Codex CLI, enter `/hooks`, inspect the Agent Office commands, and trust only the ones you recognize. Restart open sessions. After a tool call, check for a session signal under **Live**. See the [Codex hook trust guide](https://developers.openai.com/codex/hooks/).
+- **No hook** means the office has no recent hook signal for this session. In the interactive Codex CLI, enter `/hooks`, inspect the Crewfloor commands, and trust only the ones you recognize. Restart open sessions. After a tool call, check for a session signal under **Live**. See the [Codex hook trust guide](https://developers.openai.com/codex/hooks/).
 - Agent names follow the available provider nickname or thread name, with a stable session suffix when unnamed. The pencil sets an office-only alias. Clear it to follow the provider again. Long labels are shortened on the floor.
 
 ## Plan work with Director
@@ -128,7 +128,15 @@ Open **Review** for idle sessions, tool errors, overlaps, launches and reports a
 - Both ask for concrete defects, file and line evidence, impact and a regression check. The reviewer can report no supported defects. A review does not run tests, certify completion or authorize fixes. Select **Read report** to inspect it. **Draft follow-up** prepares up to 6,000 characters for an active hooked lead.
 - Codex uses a fresh ephemeral session with read-only shell access, web search disabled, no saved-memory reads and no subagents requested. Claude uses restricted mode with Read, Glob and Grep, without session persistence. These controls depend on CLI support. Review only trusted projects and provider configurations. No automatic retry with broader permissions occurs.
 
-The inbox tracks child processes and matches worker transcript IDs when available. An exit code of zero means the process exited normally. Check the result yourself. Error hints use predefined messages to avoid exposing raw logs. Launches and reports are kept in server memory, up to 30 recent completed entries alongside active jobs. Report display is capped at 64 KiB. Restarting the office loses the in-memory history and detaches ongoing launches. Temporary prompt and output files under `~/.agent-office` are normally removed after exit. An interrupted server can leave files behind.
+The inbox tracks child processes and matches worker transcript IDs when available. An exit code of zero means the process exited normally. Check the result yourself. Error hints use predefined messages to avoid exposing raw logs. Launches and reports are kept in server memory, up to 30 recent completed entries alongside active jobs. Report display is capped at 64 KiB. Restarting clears in-memory history, stops timed launches and detaches unlimited launches. Temporary prompt and output files under `~/.agent-office` are normally removed after exit. An interrupted server can leave files behind.
+
+## Screen sharing and handoffs
+
+Choose **Privacy** before sharing the Crewfloor tab. Only the animated floor and the reveal button stay visible. This tab mutes new notifications and remembers the mode on refresh when session storage is available. The office keeps polling. Other tabs, existing notifications, the tray, browser tools and files on disk are outside this mode. Share just the tab and stop sharing before selecting **Reveal details**.
+
+Select an agent and choose **Hand off**. Add the next step and check the suggested task, branch and recent filenames for sensitive details. Replace the unverified checks line with known results. Prepare a message to another reachable lead in the same folder, or choose a new hire and select a provider and model. Review the draft before sending or launching. The original agent continues running.
+
+**Save for later** keeps the brief as a local task in **Review**. Reopen or remove it there. This is plain text in the local workflow file. Demo briefs stay in the tab. No transcript is automatically attached.
 
 ## Run controls
 
@@ -153,7 +161,7 @@ Hooks are optional for viewing work, checking a folder or running automatic veri
 
 Hooks do not automatically enable session passes or project rules. An instruction delivered through a hook can cause a model to perform more work and use tokens.
 
-Click the connection badge to see CLI detection, configured hook events and observed signals. The first two do not establish that the client trusts and executes hooks. If the CLI is missing, verify its installation and PATH in the account running Agent Office. For Codex use `/hooks` to check trust. Restart existing client sessions after installing hooks. After a server restart, open a fresh tab from Start or the tray.
+Click the connection badge to see CLI detection, configured hook events and observed signals. The first two do not establish that the client trusts and executes hooks. If the CLI is missing, verify its installation and PATH in the account running Crewfloor. For Codex use `/hooks` to check trust. Restart existing client sessions after installing hooks. After a server restart, open a fresh tab from Start or the tray.
 
 **Connecting a browser.** The launcher opens a one-time link valid for 90 seconds. The browser removes the pairing code from its address bar and keeps the resulting control token in tab session storage. A plain visit to the local address shows connection instructions. Do not share launch links. This limits access from anonymous local HTTP clients. Processes with control of your Windows account or browser may still access your data.
 
@@ -183,7 +191,7 @@ Dollar figures are illustrative estimates from fixed model-family assumptions in
 
 ## What it changes on install
 - Copies the app to `%LOCALAPPDATA%\AgentOffice`
-- Adds Agent Office hooks to `~/.claude/settings.json` and `~/.codex/hooks.json` (preserving existing hooks, including sibling hooks in the same group, and keeping a `.before-agent-office` backup)
+- Adds Crewfloor hooks to `~/.claude/settings.json` and `~/.codex/hooks.json` (preserving existing hooks, including sibling hooks in the same group, and keeping a `.before-agent-office` backup)
 - Creates a **Crewfloor** Start menu shortcut. New installations start manually. Updates preserve an existing login shortcut. To change it, run `powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -StartAtLogin` or use `-NoStartup` from the extracted folder. The tray and background checks require a running server.
 
 State and persistent metadata (remembered projects, nicknames, server log) live in `~/.agent-office`. It listens on loopback only (`http://127.0.0.1:8787`, or `$env:AGENT_OFFICE_PORT`) and does not send dashboard data to a remote service. Launching or steering a provider CLI can send code and prompts to that provider and use your account quota.

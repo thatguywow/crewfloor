@@ -1,4 +1,4 @@
-# One-step install (or -Uninstall). Copies Agent Office to a stable folder, so this download can be deleted.
+# One-step install (or -Uninstall). Copies Crewfloor to a stable folder, so this download can be deleted.
 param(
   [switch]$Uninstall,
   [switch]$NoLaunch,
@@ -8,7 +8,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $to = Join-Path $env:LOCALAPPDATA 'AgentOffice'
 $startup = [Environment]::GetFolderPath('Startup')
-$link = Join-Path $startup 'Agent Office.lnk'
+$legacyLink = Join-Path $startup 'Agent Office.lnk'
+$link = Join-Path $startup 'Crewfloor.lnk'
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Crewfloor.lnk'
 if ($NoStartup -and $StartAtLogin) { throw 'Choose one startup option.' }
 $shell = New-Object -ComObject WScript.Shell
@@ -28,6 +29,7 @@ function Remove-OfficeLink($file) {
   }
 }
 if ($Uninstall) {
+  Remove-OfficeLink $legacyLink
   Remove-OfficeLink $link
   Remove-OfficeLink $menu
   if (Test-Path (Join-Path $to 'install-hooks.ps1')) {
@@ -36,7 +38,7 @@ if ($Uninstall) {
   if (Test-Path $to) {
     Remove-Item $to -Recurse -Force
   }
-  Write-Host 'Agent Office removed.'
+  Write-Host 'Crewfloor removed.'
   return
 }
 
@@ -58,7 +60,9 @@ $s.TargetPath = 'powershell.exe'
 $s.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$to\office.ps1`" -Tray"
 $s.WindowStyle = 7
 $s.Save()
-if ($StartAtLogin) { Copy-Item -LiteralPath $menu -Destination $link -Force }
+$wasEnabled=(Test-Path -LiteralPath $legacyLink) -and $shell.CreateShortcut($legacyLink).Arguments.Contains((Join-Path $to 'office.ps1'))
+if ($StartAtLogin -or ($wasEnabled -and !$NoStartup)) { Copy-Item -LiteralPath $menu -Destination $link -Force }
+if ($wasEnabled) { Remove-OfficeLink $legacyLink }
 if ($NoStartup) { Remove-OfficeLink $link }
 Write-Host "Start menu: Crewfloor. Run at sign-in: $(Test-Path -LiteralPath $link)"
 
@@ -69,7 +73,7 @@ if (-not $NoLaunch) {
 $hasClaude = [bool](Get-Command claude -ErrorAction SilentlyContinue)
 $hasCodex = [bool](Get-Command codex -ErrorAction SilentlyContinue)
 Write-Host ''
-Write-Host 'Agent Office installed -> http://127.0.0.1:8787'
+Write-Host 'Crewfloor installed -> http://127.0.0.1:8787'
 Write-Host "  Claude CLI on PATH: $hasClaude"
 Write-Host "  Codex CLI on PATH:  $hasCodex"
-Write-Host '  Next steps: in Codex type /hooks and trust Agent Office hooks; restart open sessions; press "Alerts" in the page.'
+Write-Host '  Next steps: in Codex type /hooks and trust Crewfloor hooks; restart open sessions; press "Alerts" in the page.'

@@ -147,6 +147,21 @@ function checkDemoBoot() {
   assert(vm.runInContext('demo && agents.length > 0',scope));
   assert.equal(get('#hLimit').disabled,true);
   assert.match(get('#hLimit').innerHTML,/No time limit/);
+  const evaluate=code=>vm.runInContext(code,scope);
+  evaluate('setSharing(true);checkAlerts()');
+  assert(evaluate('sharing && !$("#shareBar").hidden && prevStates===null'));
+  evaluate('setSharing(false)');
+  assert(get('#shareBar').hidden);
+  evaluate(`const source={id:'a',source:'codex',cwd:'C:/project',customName:'Lead',task:'Check it',edits:['src/test.js'],log:['private command']};
+    const target={...source,id:'b',source:'claude',hooked:true,kind:'read'};`);
+  assert(evaluate('handoffEligible(target,source)'));
+  for (const change of ["cwd:'C:/other'","id:'a'","sub:true","job:true","kind:'quiet'"]) {
+    assert(!evaluate('handoffEligible({...target,'+change+'},source)'));
+  }
+  const brief=evaluate('handoffContext(source)');
+  assert(brief.includes('test.js') && !brief.includes('private command') && !brief.includes('src/'));
+  evaluate('tickets.push({id:42,cwd:source.cwd,role:"General",handoff:true,text:"<unsafe>"})');
+  assert(evaluate('taskQueue()').includes('Open handoff') && !evaluate('taskQueue()').includes('<unsafe>'));
 }
 checkDemoBoot();
 

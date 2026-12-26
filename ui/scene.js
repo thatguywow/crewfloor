@@ -1011,7 +1011,7 @@ document.addEventListener('fullscreenchange',syncFull);
 const motion=matchMedia('(prefers-reduced-motion: reduce)');
 let last = 0;
 function frame(ms) {
-  const d = devicePixelRatio || 1, w = ov.clientWidth, h = ov.clientHeight;
+  const d = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
   if (!w || !h || (quality.value==='eco' && ms-last<32)) { requestAnimationFrame(frame);return; }
   const dt = Math.min(0.1, (ms - last)/1000 || 0.016); last = ms; t = motion.matches ? 0 : ms/1000;
   const size=rasterSize(w,h,d,quality.value);
@@ -1034,9 +1034,9 @@ function frame(ms) {
   }
   room();
   scene();
-  drawOverlays();
-
   labelBoxes.length = 0;
+  if (sharing) { requestAnimationFrame(frame); return; }
+  drawOverlays();
   const used = [];
   arr.sort((a,b) => {
     const ap = sel == a.a.id ? 2 : state(a.a) == 0 ? 1 : 0;

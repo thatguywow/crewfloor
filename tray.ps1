@@ -5,12 +5,12 @@ $trayMenu = New-Object Windows.Forms.ContextMenuStrip
 $trayIcon = New-Object Windows.Forms.NotifyIcon
 $trayState = @{count=-1;next=[DateTime]::MinValue;quit=$false;restart=$false}
 $trayIcon.ContextMenuStrip = $trayMenu
-$trayIcon.Text = 'Agent Office'
+$trayIcon.Text = 'Crewfloor'
 $trayIcon.Icon = [Drawing.SystemIcons]::Application
 $trayIcon.Add_DoubleClick({ Open-OfficePage })
-$trayMenu.Items.Add('Open Agent Office').Add_Click({ Open-OfficePage })
-$trayMenu.Items.Add('Restart office').Add_Click({ $trayState.restart=$true; $trayState.quit=$true })
-$trayMenu.Items.Add('Quit office').Add_Click({ $trayState.quit=$true })
+$trayMenu.Items.Add('Open Crewfloor').Add_Click({ Open-OfficePage })
+$trayMenu.Items.Add('Restart Crewfloor').Add_Click({ $trayState.restart=$true; $trayState.quit=$true })
+$trayMenu.Items.Add('Quit Crewfloor').Add_Click({ $trayState.quit=$true })
 $trayIcon.Visible = $true
 
 function New-OfficeIcon($count) {
@@ -63,6 +63,6 @@ function Update-OfficeTray {
     $trayState.count=$asks.Count
   }
   $trayIcon.Text = if ($asks.Count) {
-    "Agent Office - $($asks.Count) waiting, oldest $([int]($now-$asks[0].LastWriteTimeUtc).TotalSeconds)s"
-  } else { 'Agent Office - no pending approvals' }
+    "Crewfloor - $($asks.Count) waiting, oldest $([int]($now-$asks[0].LastWriteTimeUtc).TotalSeconds)s"
+  } else { 'Crewfloor - no pending approvals' }
 }

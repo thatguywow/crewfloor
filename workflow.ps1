@@ -73,7 +73,7 @@ function Change-Workflow($q) {
     $workflow.serial++
     $id=$workflow.serial
     $origin=if ("$($q.origin)" -match '^([a-f0-9]{32}|lens-\d+)$') { "$($q.origin)" } else { '' }
-    $workflow.tasks+=@(@{id=$id;role=$role;cwd=$cwd;text=$text;depends=$dep;origin=$origin;accepted=$false;run='';receipt=''})
+    $workflow.tasks+=@(@{id=$id;role=$role;cwd=$cwd;text=$text;depends=$dep;origin=$origin;handoff=($role -eq 'General' -and $q.handoff -is [bool] -and $q.handoff);accepted=$false;run='';receipt=''})
     Add-OfficeEvent $cwd 'task' $role "Task #$id queued"
   } else {
     $id=[int]$q.id

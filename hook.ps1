@@ -1,4 +1,4 @@
-# Runs on Claude Code and Codex hook events and carries your orders from Agent Office.
+# Runs on Claude Code and Codex hook events and carries your orders from Crewfloor.
 param([ValidatePattern('^[0-9a-f]{32}$')][string]$Probe)
 $ErrorActionPreference = 'SilentlyContinue'
 $rawIn = (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd()
@@ -153,7 +153,7 @@ if ($e -eq 'PermissionRequest') {
     Remove-Item -LiteralPath $askFile -Force
     if ($ansRaw) {
       $behavior = $null
-      $reason = 'Denied from Agent Office'
+      $reason = 'Denied from Crewfloor'
       try {
         $parsed = $ansRaw | ConvertFrom-Json -ErrorAction Stop
         $behavior = "$($parsed.behavior)"
@@ -175,7 +175,7 @@ if (!$childEvent) { Remove-Item -LiteralPath "$k.wait" -Force }
 if ($e -eq 'UserPromptSubmit') {
   Remove-Item "$k.fire" -Force
 } elseif ($e -eq 'PreToolUse' -and (Test-Path "$k.fire")) {
-  $why = 'The user dismissed this agent from Agent Office. Stop now and do not call more tools.'
+  $why = 'The user dismissed this agent from Crewfloor. Stop now and do not call more tools.'
   if ($isCodex) {
     Say @{ hookSpecificOutput = @{ hookEventName = $e; permissionDecision = 'deny'; permissionDecisionReason = $why } }
   } else {
@@ -197,7 +197,7 @@ if ($e -eq 'UserPromptSubmit') {
 } elseif ($e -like 'PostToolUse*') {
   $m = Receive-OfficeMessage
   if ($m) {
-    Say @{ hookSpecificOutput = @{ hookEventName = $e; additionalContext = "The user sent this from their Agent Office dashboard: $m" } }
+    Say @{ hookSpecificOutput = @{ hookEventName = $e; additionalContext = "The user sent this from their Crewfloor dashboard: $m" } }
   }
 }
 exit 0

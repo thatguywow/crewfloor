@@ -76,5 +76,27 @@ $('#demo').onclick = () => {
   render(); poll();
 };
 
+// Sharing hides the entire label overlay, including pixels left from a prior frame.
+let sharing=false;
+function setSharing(on) {
+  sharing=on;
+  if (on) {
+    if (dialog.open) dialog.close();
+    ++diffRequest;
+    $('#diffModal').hidden=$('#helpModal').hidden=true;
+    drag=null; hoverId=null;
+  }
+  $('#toasts').replaceChildren();
+  document.body.classList.toggle('sharing',on);
+  $('#shareBar').hidden=!on;
+  try { sessionStorage.setItem('crewfloor.sharing',on?'1':'0'); } catch {}
+  $(on?'#endShare':'#shareFloor').focus();
+}
+$('#shareFloor').onclick=()=>setSharing(true);
+$('#endShare').onclick=()=>{
+  if(confirm('Reveal private project details and resume alerts in this tab?')) setSharing(false);
+};
+try { if(sessionStorage.getItem('crewfloor.sharing')==='1') setSharing(true); } catch {}
+
 startOffice();
 requestAnimationFrame(frame);

@@ -274,6 +274,11 @@ try {
   Assert-Office (Act @{action='workflow';op='clear'}).ok 'Timeline clear failed'
   Assert-Office (!(Read-Workflow).events.Count -and (Read-Workflow).tasks.Count -eq 1) 'Clear touched task data'
   Write-Host 'Passed persisted queue, dependency checks, automatic runs and project history.'
+  $brief=Act @{action='workflow';op='add';role='General';cwd=$repo;text='Handoff fixture';handoff=$true}
+  $savedBrief=(Read-Workflow).tasks | Where-Object { $_.id -eq $brief.id }
+  Assert-Office ($brief.ok -and $savedBrief.handoff -and $savedBrief.text -eq 'Handoff fixture') 'Handoff missing after reload'
+  Assert-Office (Act @{action='workflow';op='remove';id=$brief.id}).ok 'Handoff deletion failed'
+  Assert-Office ($brief.id -notin (Read-Workflow).tasks.id) 'Deleted handoff still present'
   # Substitute a local, non-networked CLI fixture for both providers.
   $fakeCli = Join-Path $testHome 'test provider.ps1'
   [IO.File]::WriteAllText($fakeCli,@'

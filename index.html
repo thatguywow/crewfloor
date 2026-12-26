@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Crewfloor · Agent Office</title>
+<title>Crewfloor</title>
 <link rel="stylesheet" href="ui/styles.css">
 </head>
 <body>
@@ -11,7 +11,7 @@
   <div class="brand">
     <span class="brand-dot"></span>
     <h1>Crewfloor</h1>
-    <span class="ver" id="ver">v2.7.1</span>
+    <span class="ver" id="ver">v2.8.0-rc.1</span>
   </div>
   <div id="status"></div>
   <div class="spacer"></div>
@@ -30,12 +30,14 @@
     <button data-t="loft" title="Warm sage botanical daylight studio">Studio</button>
   </div>
   <div class="hdr-group">
+    <button id="shareFloor" title="Show only the floor and mute alerts in this tab">Privacy</button>
     <button id="demo" title="Toggle interactive demo mode (D)">Demo</button>
     <button id="helpBtn" class="ghost" title="Keyboard shortcuts (?)">?</button>
   </div>
 </header>
 
 <main id="stage">
+  <div id="shareBar" hidden><b>Crewfloor</b><span>Privacy on · Tab alerts muted</span><button id="endShare">Reveal details</button></div>
   <canvas id="c"></canvas>
   <canvas id="o" aria-label="Animated isometric office of your AI agents"></canvas>
   <div id="conn" tabindex="0" role="button" title="Connections and launch diagnostics"><span class="dot"></span><span id="connTxt">Connecting...</span></div>
@@ -140,6 +142,7 @@
     <div class="ws-row">
       <button id="wsFolder" title="Open project folder in Explorer">📁 Folder</button>
       <button id="wsTerm" title="Open terminal in project folder">&gt;_ Terminal</button>
+      <button id="handoff" title="Prepare an editable brief for another agent">Hand off</button>
       <button id="wsDiff" title="View live git status & diff">± Git Diff</button>
     </div>
     <div class="ws-row">

@@ -79,6 +79,7 @@ function renderCtl() {
   meta.push(`<span class="badge muted">${demo?'Demo':a.hooked?'● '+esc(a.lastHookEvent||'Hook')+' · '+fmtAge(a.hookAge||0)+' ago':'○ No recent hook'}</span>`);
   $('#ctlMeta').innerHTML = meta.join('');
   $('#reviewAgent').disabled=!a.cwd;
+  $('#handoff').hidden=!a.cwd || !!a.job;
   $('#sessionPass').hidden=!!a.sub;
   $('#sessionPass').textContent=a.grant?'Pass · '+fmtTime(a.grant.until):'Session pass';
   $('#conflictAgent').hidden=!overlaps(a);
@@ -408,6 +409,7 @@ $('#alerts').onclick = async () => {
 };
 let previousLaunches=null;
 function checkAlerts() {
+  if (sharing) { previousLaunches=null; prevStates=null; return; }
   if(previousLaunches && !demo) {
     for(const job of launches) {
       if (!['Failed','Timed out','Report ready','No report'].includes(job.status) || previousLaunches.get(job.key)===job.status) continue;
@@ -436,7 +438,7 @@ $('#helpBtn').onclick = () => { $('#helpModal').hidden = !$('#helpModal').hidden
 $('#helpClose').onclick = () => { $('#helpModal').hidden = true; };
 $('#helpModal').onclick = e => { if (e.target.id == 'helpModal') $('#helpModal').hidden = true; };
 window.addEventListener('keydown', e => {
-  if ($('#reviewDialog').open) return;
+  if (sharing || $('#reviewDialog').open) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (e.key==='Escape' && stage.classList.contains('expanded')) { stage.classList.remove('expanded');syncFull();return; }
   if (e.key == 'Escape') {
