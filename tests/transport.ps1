@@ -1,0 +1,81 @@
+# Run the actual HTTP loop under an isolated temporary home.
+$ErrorActionPreference='Stop'
+$root=Split-Path $PSScriptRoot
+$box=Join-Path ([IO.Path]::GetTempPath()) "OfficeHTTP-$([guid]::NewGuid().ToString('N'))"
+[void](New-Item $box -ItemType Directory)
+$testing=$null
+$idle=$null
+try {
+  $fixture=Join-Path $box 'office.ps1'
+  foreach ($pattern in '*.ps1','*.html','*.cjs') { Copy-Item "$root\$pattern" -Destination $box }
+  $script=[IO.File]::ReadAllText($fixture).Replace('Join-Path $HOME ','Join-Path $PSScriptRoot ')
+  $script=$script.Replace('$env:CODEX_HOME','($null)').Replace('$env:CLAUDE_CONFIG_DIR','($null)')
+  $script=$script.Replace('$agents = @(Get-Agents)','if (Test-Path "$PSScriptRoot\fault") { throw "fixture sensitive detail" }; $agents = @(Get-Agents)')
+  # No provider or editor actions should be reachable in the test server.
+  $script=$script.Replace('$res = Act $q','$res = @{ok=$false}')
+  $script=$script.Replace("Start-Process (`$url+'#connect='+`$code)",'[IO.File]::WriteAllText((Join-Path $PSScriptRoot "paired.txt"),$code)')
+  [IO.File]::WriteAllText($fixture,$script)
+  $l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+  $l.Start()
+  $port=$l.LocalEndpoint.Port
+  $l.Stop()
+  $base="http://127.0.0.1:$port"
+  $testing=Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File ""$fixture"" -NoBrowser -Port $port" -RedirectStandardError "$box\failure.txt"
+  for ($i=0;$i -lt 24;$i++) {
+    if ($testing.HasExited) {throw "Test server exited. $(Get-Content "$box\failure.txt" -Raw)"}
+    try { if ((Invoke-RestMethod "$base/health" -TimeoutSec 2).ok) {break} } catch {}
+    Start-Sleep -Milliseconds 150
+  }
+  $issues=0
+  $html=(Invoke-WebRequest -UseBasicParsing "$base/").Content
+  if ($html -match 'const TOKEN = ''[a-f0-9]{32}''') { $issues++;Write-Host 'FAIL secret returned in HTML' }
+  $code=200
+  try { $null=Invoke-RestMethod "$base/unknown" } catch { $code=[int]$_.Exception.Response.StatusCode }
+  if ($code -ne 404) { throw 'Unknown path should not return the control page' }
+  $code=200
+  try { $null=Invoke-RestMethod "$base/state" } catch { $code=[int]$_.Exception.Response.StatusCode }
+  if ($code -ne 403) { throw 'Anonymous state access' }
+  # A second launch should ask the original server to pair a tab.
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $fixture -Port $port
+  for ($i=0;$i -lt 40 -and !(Test-Path "$box\paired.txt");$i++) { Start-Sleep -Milliseconds 50 }
+  $pair=@{'X-Office-Pair'=[IO.File]::ReadAllText("$box\paired.txt")}
+  $ticket=Invoke-RestMethod "$base/connect" -Method Post -Headers $pair
+  if (!$ticket.token -or $html.Contains($ticket.token)) { throw 'Pairing failed' }
+  $code=200
+  try { $null=Invoke-RestMethod "$base/connect" -Method Post -Headers $pair } catch { $code=[int]$_.Exception.Response.StatusCode }
+  if ($code -ne 403) {throw 'Pairing should be one-time'}
+  $headers=@{'X-Office-Token'=$ticket.token}
+  if (!(Invoke-RestMethod "$base/state" -Headers $headers).version) {throw 'Authenticated state missing'}
+  $idle=New-Object Net.Sockets.TcpClient('127.0.0.1',$port)
+  Start-Sleep -Milliseconds 150
+  $timing=[Diagnostics.Stopwatch]::StartNew()
+  if (!(Invoke-RestMethod "$base/health" -TimeoutSec 10).ok) {throw 'Health unavailable'}
+  $duration=$timing.ElapsedMilliseconds
+  Write-Host "Health with idle client: $duration ms"
+  if ($duration -gt 2000) { $issues++ }
+  $idle.Close()
+  $idle=New-Object Net.Sockets.TcpClient('127.0.0.1',$port)
+  $fragment=[Text.Encoding]::ASCII.GetBytes("GET /health HTTP/1.1`r`nHost: 127.0.0.1:$port`r`n")
+  $idle.GetStream().Write($fragment,0,$fragment.Length)
+  if (!(Invoke-RestMethod "$base/health" -TimeoutSec 2).ok) { throw 'Partial headers stalled health' }
+  $idle.GetStream().Write([byte[]](13,10),0,2)
+  $idle.ReceiveTimeout=2000
+  $reader=[IO.StreamReader]::new($idle.GetStream())
+  if ($reader.ReadLine() -notmatch 'HTTP/1.1 200') { throw 'Fragmented request lost' }
+  $reader.Dispose()
+  $idle.Close()
+  [IO.File]::WriteAllText("$box\fault",'')
+  $code=200
+  try { $null=Invoke-RestMethod "$base/state" -Headers $headers -TimeoutSec 5 } catch {
+    $code=[int]$_.Exception.Response.StatusCode
+    if ($_.ErrorDetails.Message -match 'fixture sensitive detail') { throw 'Response leaked private detail' }
+  }
+  Write-Host "Simulated service failure HTTP $code"
+  if ($code -ne 500) { $issues++ }
+  if ($issues) {throw "$issues transport checks failed"}
+  Write-Host 'Passed anonymous access, authenticated state, idle connection and server error tests.'
+} finally {
+  if ($idle) { $idle.Close() }
+  if ($testing) { if (!$testing.HasExited) { $testing.Kill(); $testing.WaitForExit() };$testing.Dispose() }
+  if ((Split-Path $box -Leaf) -match '^OfficeHTTP-[a-f0-9]{32}$' -and (Resolve-Path -LiteralPath $box).Path -eq $box) { Remove-Item -LiteralPath $box -Recurse -Force }
+}

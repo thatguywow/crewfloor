@@ -29,7 +29,7 @@ A chat with only web access can explain the steps. Installation requires access 
 ### Install yourself
 
 1. [Download the ZIP](https://github.com/thatguywow/crewfloor/archive/refs/heads/main.zip), extract it, and review [what changes](#what-it-changes-on-install). Double-click **Install.cmd**.
-2. Open [Crewfloor](http://127.0.0.1:8787/) or choose **Crewfloor** from the Start menu. Check the [health endpoint](http://127.0.0.1:8787/health) for `"ok":true`.
+2. Use the tab opened by the installer, or choose **Crewfloor** from the Start menu. Check the [health endpoint](http://127.0.0.1:8787/health) for `"ok":true`.
 3. Try [demo mode](http://127.0.0.1:8787/#demo) or start a local coding session. Press **D** to switch modes. For steering and approval events, review the installed hooks in your client. In Codex use `/hooks`, then restart open sessions. **Alerts** is optional.
 
 Prefer a preview without installing hooks? [Run from the checkout](#explore-without-installing).
@@ -79,10 +79,10 @@ Open **Activity → Timeline** for the last 200 events across projects. Filter b
 Run the following command from the project directory.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File office.ps1 -NoBrowser
+powershell -NoProfile -ExecutionPolicy Bypass -File office.ps1
 ```
 
-Open [the demo](http://127.0.0.1:8787/#demo) for simulated approvals, agents, hiring and project rooms, or [the live dashboard](http://127.0.0.1:8787/) to inspect recent local sessions. A live page can receive permission requests if the hooks are already installed. Press **D** to switch modes. The preview does not install hooks or create a Startup shortcut.
+Open [the demo](http://127.0.0.1:8787/#demo) for simulated approvals, agents, hiring and project rooms, or use the automatically opened tab to inspect recent local sessions. With `-NoBrowser`, run the same command again without that flag to open a connected tab. A live page can receive permission requests if the hooks are already installed. Press **D** to switch modes. The preview does not install hooks or create a Startup shortcut.
 
 ## Try a real task locally
 
@@ -140,11 +140,18 @@ Hooks are optional for viewing work, checking a folder or running automatic veri
 | PreToolUse | Can stop a dismissed lead before its next tool. It cannot undo completed work. |
 | PostToolUse | Delivers queued messages after a tool call. |
 | Stop | Can pass a pending message back to the agent at turn end. |
+| Interrupt (Claude) | Clears a lead session pass when the client reports an interruption. |
 | PermissionRequest | Can show supported approval requests in the office. If the office declines to decide, the client retains control. |
 
 Hooks do not automatically enable session passes or project rules. An instruction delivered through a hook can cause a model to perform more work and use tokens.
 
-Click the connection badge to see CLI detection, configured hook events and observed signals. The first two do not establish that the client trusts and executes hooks. If the CLI is missing, verify its installation and PATH in the account running Agent Office. For Codex use `/hooks` to check trust. Restart existing client sessions after installing hooks. If the server restarts, click the stale connection badge to refresh the page token.
+Click the connection badge to see CLI detection, configured hook events and observed signals. The first two do not establish that the client trusts and executes hooks. If the CLI is missing, verify its installation and PATH in the account running Agent Office. For Codex use `/hooks` to check trust. Restart existing client sessions after installing hooks. After a server restart, open a fresh tab from Start or the tray.
+
+**Connecting a browser.** The launcher opens a one-time link valid for 90 seconds. The browser removes the pairing code from its address bar and keeps the resulting control token in tab session storage. A plain visit to the local address shows connection instructions. Do not share launch links. This limits access from anonymous local HTTP clients. Processes with control of your Windows account or browser may still access your data.
+
+**Config opens in the wrong editor?** Select **Live → Connection details** and use the provider's **Open in Notepad** button. It opens the local settings file without changing the default editor. Avoid posting settings files or screenshots containing secrets.
+
+**Scope.** The dashboard observes local sessions. Cloud-only sessions and some hosted tool events may be absent. Claude hires use `acceptEdits`, so file edits may proceed without a separate prompt. Consider a worktree. The Claude reviewer can inspect current files but cannot request Git diffs. Bash approval rules do not match PowerShell commands.
 
 The installer enables the Windows tray. For a temporary preview, add `-Tray` to the launch command. Double-click to open the office, or right-click to open, restart or quit. A red badge counts pending Office requests. The tooltip shows the oldest wait. Tray mode keeps the dashboard hook available in the background, even while the open tab is in demo mode. With no tray and no live dashboard, requests fall back to the original client.
 
@@ -174,10 +181,11 @@ Dollar figures are illustrative estimates from fixed model-family assumptions in
 State and persistent metadata (remembered projects, nicknames, server log) live in `~/.agent-office`. It listens on loopback only (`http://127.0.0.1:8787`, or `$env:AGENT_OFFICE_PORT`) and does not send dashboard data to a remote service. Launching or steering a provider CLI can send code and prompts to that provider and use your account quota.
 
 ## Endpoints
-- `GET /` — Office UI (injects per-session CSRF token)
+- `GET /` — Crewfloor page without credentials
+- `POST /connect` — Exchanges a launcher-issued `X-Office-Pair` code once
 - `GET /state` — Requires the page's `X-Office-Token` header. Returns live agents, remembered projects, activity, integration status, launch records and reports
 - `GET /health` — Server version, uptime, CLI status
-- `POST /cmd` — Token-protected actions (`allow`, `deny`, `msg`, `hire`, `resume`, `broadcast`, `rename`, `fire`, `dismiss`, `saveRules`, `openFolder`, `openTerminal`, `gitDiff`, `sessionPass`, `review`, `localCheck`, `workflow`)
+- `POST /cmd` — Token-protected actions (`allow`, `deny`, `msg`, `hire`, `resume`, `broadcast`, `rename`, `fire`, `dismiss`, `saveRules`, `viewHookConfig`, `openFolder`, `openTerminal`, `gitDiff`, `sessionPass`, `review`, `localCheck`, `workflow`)
 
 ## Development checks
 
@@ -185,6 +193,8 @@ State and persistent metadata (remembered projects, nicknames, server log) live 
 node tests/office.test.cjs
 node tests/desktop.test.cjs
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/verification.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/review.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/transport.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/smoke.ps1
 ```
 

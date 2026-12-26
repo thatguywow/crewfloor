@@ -9,7 +9,7 @@ function Test-CheckPath($file,$role) {
 function Get-OfficeInventory($root) {
   $root = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
   try { $plain=Test-PlainPath $root } catch { $plain=$false }
-  if (!$plain) { return @{files=@{};unsupported=@{};limited=$true;commit=''} }
+  if (!$plain) { return @{files=@{};unsupported=@{};limited=$true;commit='';reason='This folder or a parent is a reparse point or inaccessible. Choose an accessible local folder without links.'} }
   $queue = New-Object Collections.Generic.Queue[string]
   $queue.Enqueue($root)
   $files = @{}
@@ -175,7 +175,7 @@ function Invoke-SourceCheck($root,$name,$manifest=$null) {
       $checked++
       $visited.Add($file)
       if ($name -eq 'Scout') {
-        $hits=[regex]::Matches($text,'(?m)^(?:<{7} |>{7} |={7}\r?$)')
+        $hits=[regex]::Matches($text,'(?m)^(?:<{7}|>{7})(?=[ \t]|\r?$)')
         foreach ($hit in $hits) {
           $line=($text.Substring(0,$hit.Index) -split "\n").Count
           $notes.Add("$file line $line - possible conflict marker")
@@ -199,6 +199,7 @@ function Invoke-SourceCheck($root,$name,$manifest=$null) {
   $summary=if (!$checked -and !$notes.Count) { 'No matching files' } else { "$checked files checked, $($notes.Count) findings" }
   if ($skipped) { $summary+=", $skipped skipped" }
   $lines=@($title,$summary,'')+@($notes.ToArray())
+  if ($inventory.reason) { $lines+=$inventory.reason }
   if ($inventory.limited) { $lines+='Partial scan. Some paths were unavailable, out of scope or exceeded the scan limits.' }
   $lines+=@('','Files inspected (first 20)')+@($visited.ToArray() | Select-Object -First 20)
   return @{limited=$inventory.limited;findings=@($notes.ToArray());checked=$checked;skipped=$skipped;issues=$notes.Count;summary=$summary;report=($lines -join [Environment]::NewLine)}

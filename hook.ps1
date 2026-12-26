@@ -15,7 +15,11 @@ if ($Probe) {
 $utf8NoBom = New-Object Text.UTF8Encoding($false)
 $k = Join-Path $dir ([IO.Path]::GetFileNameWithoutExtension($j.transcript_path))
 $e = "$($j.hook_event_name)"
-$isCodex = ($j.transcript_path -match 'rollout-')
+$isCodex = ([IO.Path]::GetFileName($j.transcript_path) -like 'rollout-*')
+# Claude children may reuse the lead transcript. Only their request-specific
+# approval files can be shared. Do not impersonate lead activity or use its pass.
+$childEvent = !$isCodex -and ![string]::IsNullOrWhiteSpace([string]$j.agent_id)
+if ($childEvent -and $e -notin 'PermissionRequest','PreToolUse') { exit 0 }
 
 function Say($o) {
   $b = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $o -Depth 6 -Compress))
@@ -72,7 +76,7 @@ function Test-AutoRule($toolName, $x) {
   foreach ($field in $x.PSObject.Properties.Name) {
     if (@('command','description','timeout') -cnotcontains $field) { return }
   }
-  $sessionRule = Get-SessionPass $x.command
+  $sessionRule = if (!$childEvent) { Get-SessionPass $x.command }
   if ($sessionRule) { return $sessionRule }
   $rulesFile = Join-Path $dir 'rules.json'
   if (-not (Test-Path -LiteralPath $rulesFile)) { return }
@@ -85,10 +89,12 @@ function Test-AutoRule($toolName, $x) {
 }
 
 # Heartbeat marker for this agent session + global last-hook timestamp
-if (!$Probe) { [IO.File]::WriteAllText("$k.event", $e, $utf8NoBom) }
-[IO.File]::WriteAllText("$k.hooked", '2.2', $utf8NoBom)
-if ($e -in 'Stop','UserPromptSubmit','Interrupt') { Remove-Item -LiteralPath "$k.pass" -Force }
-[IO.File]::WriteAllText((Join-Path $dir 'last-hook'), [DateTime]::UtcNow.ToString('o'), $utf8NoBom)
+if (!$childEvent) {
+  if (!$Probe) { [IO.File]::WriteAllText("$k.event", $e, $utf8NoBom) }
+  [IO.File]::WriteAllText("$k.hooked", '2.2', $utf8NoBom)
+  if ($e -in 'Stop','UserPromptSubmit','Interrupt') { Remove-Item -LiteralPath "$k.pass" -Force }
+  [IO.File]::WriteAllText((Join-Path $dir 'last-hook'), [DateTime]::UtcNow.ToString('o'), $utf8NoBom)
+}
 
 if ($e -eq 'PermissionRequest') {
   $toolName = if ($j.tool_name) { "$($j.tool_name)" } else { 'Tool' }
@@ -112,7 +118,7 @@ if ($e -eq 'PermissionRequest') {
     exit 0
   }
 
-  [IO.File]::WriteAllText("$k.wait", $toolName, $utf8NoBom)
+  if (!$childEvent) { [IO.File]::WriteAllText("$k.wait", $toolName, $utf8NoBom) }
   $beat = Join-Path $dir 'office-open'
   # Only hold the request while the office page is open, for up to 90 seconds.
   if ((Test-Path $beat) -and ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($beat)).TotalSeconds -lt 10) {
@@ -121,6 +127,7 @@ if ($e -eq 'PermissionRequest') {
     $answerFile = "$k.$requestId.answer"
     $askObj = @{
       requestId = $requestId
+      child = $childEvent
       tool = $toolName
       text = if ($toolName -eq 'apply_patch' -and $x.command -is [string]) { 'apply_patch' } else { "${toolName}: $cmdText" }
       file = if ($x -and $x.file_path) { "$($x.file_path)" } else { '' }
@@ -153,7 +160,7 @@ if ($e -eq 'PermissionRequest') {
         if ($parsed.message) { $reason = "$($parsed.message)" }
       } catch { $behavior = $null }
       if ($behavior -eq 'allow' -or $behavior -eq 'deny') {
-        Remove-Item "$k.wait" -Force
+        if (!$childEvent) { Remove-Item -LiteralPath "$k.wait" -Force }
         $d = @{ behavior = $behavior }
         if ($behavior -eq 'deny') { $d.message = $reason }
         Say @{ hookSpecificOutput = @{ hookEventName = $e; decision = $d } }
@@ -163,7 +170,7 @@ if ($e -eq 'PermissionRequest') {
   exit 0
 }
 
-Remove-Item "$k.wait" -Force
+if (!$childEvent) { Remove-Item -LiteralPath "$k.wait" -Force }
 
 if ($e -eq 'UserPromptSubmit') {
   Remove-Item "$k.fire" -Force
@@ -172,7 +179,8 @@ if ($e -eq 'UserPromptSubmit') {
   if ($isCodex) {
     Say @{ hookSpecificOutput = @{ hookEventName = $e; permissionDecision = 'deny'; permissionDecisionReason = $why } }
   } else {
-    Say @{ continue = $false; stopReason = $why }
+    Say @{ continue = $false; stopReason = $why
+      hookSpecificOutput = @{ hookEventName = $e; permissionDecision = 'deny'; permissionDecisionReason = $why } }
   }
 } elseif ($e -eq 'Stop') {
   $m = $null

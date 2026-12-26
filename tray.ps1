@@ -7,8 +7,8 @@ $trayState = @{count=-1;next=[DateTime]::MinValue;quit=$false;restart=$false}
 $trayIcon.ContextMenuStrip = $trayMenu
 $trayIcon.Text = 'Agent Office'
 $trayIcon.Icon = [Drawing.SystemIcons]::Application
-$trayIcon.Add_DoubleClick({ Start-Process $url })
-$trayMenu.Items.Add('Open Agent Office').Add_Click({ Start-Process $url })
+$trayIcon.Add_DoubleClick({ Open-OfficePage })
+$trayMenu.Items.Add('Open Agent Office').Add_Click({ Open-OfficePage })
 $trayMenu.Items.Add('Restart office').Add_Click({ $trayState.restart=$true; $trayState.quit=$true })
 $trayMenu.Items.Add('Quit office').Add_Click({ $trayState.quit=$true })
 $trayIcon.Visible = $true

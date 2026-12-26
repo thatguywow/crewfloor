@@ -348,6 +348,10 @@ dialog .rule-row{display:flex;padding:10px;gap:9px}
 #who{white-space:normal;overflow-wrap:anywhere}
 #trackFinding{max-width:100%}
 #reviewList .review-section:first-child{background:linear-gradient(115deg,var(--panel2),var(--panel))}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>
 </head>
 <body>
@@ -355,7 +359,7 @@ dialog .rule-row{display:flex;padding:10px;gap:9px}
   <div class="brand">
     <span class="brand-dot"></span>
     <h1>Crewfloor</h1>
-    <span class="ver" id="ver">v2.7.0</span>
+    <span class="ver" id="ver">v2.7.1</span>
   </div>
   <div id="status"></div>
   <div class="spacer"></div>
@@ -415,8 +419,8 @@ dialog .rule-row{display:flex;padding:10px;gap:9px}
     </div>
   </div>
 
-  <div id="hire" class="drawer" hidden>
-    <div class="drawer-hdr"><b>Hire a new agent</b><button class="ghost" id="hireClose">✕</button></div>
+  <div id="hire" role="dialog" aria-label="Hire a new agent" class="drawer" hidden>
+    <div class="drawer-hdr"><b>Hire a new agent</b><button class="ghost" id="hireClose" aria-label="Close dialog">✕</button></div>
     <label for="hSrc">Provider</label>
     <select id="hSrc"><option value="claude">Claude Code</option><option value="codex">ChatGPT Codex</option></select>
     <label for="hProj">Known project</label>
@@ -431,12 +435,13 @@ dialog .rule-row{display:flex;padding:10px;gap:9px}
     <small id="briefNote" hidden>Requests a focused change and a short answer. Codex also uses low effort. Normal permissions and provider usage still apply.</small>
     <label for="hTask">First task</label>
     <textarea id="hTask" rows="2" placeholder="Describe what this agent should build or fix..."></textarea>
+    <small id="editWarning" hidden>Claude hires use acceptEdits. File edits can proceed without asking. Use an isolated worktree to protect your current checkout.</small>
     <div id="cliWarn" class="warn-note" hidden></div>
     <div class="drawer-row"><button id="hGo" class="primary">Launch agent</button><span id="hOut" style="font-size:11.5px;color:var(--accent)"></span></div>
   </div>
 
-  <div id="bcast" class="drawer" hidden>
-    <div class="drawer-hdr"><b>Broadcast to active agents</b><button class="ghost" id="bcastClose">✕</button></div>
+  <div id="bcast" role="dialog" aria-label="Broadcast to active agents" class="drawer" hidden>
+    <div class="drawer-hdr"><b>Broadcast to active agents</b><button class="ghost" id="bcastClose" aria-label="Close dialog">✕</button></div>
     <select id="audience" aria-label="Broadcast audience"></select>
     <textarea id="bMsg" rows="2" placeholder="Order sent to every active hooked agent..."></textarea>
     <div class="quick-grid">
@@ -447,8 +452,8 @@ dialog .rule-row{display:flex;padding:10px;gap:9px}
     <div class="drawer-row"><button id="bGo" class="primary">Send broadcast</button><span id="bOut" style="font-size:11.5px;color:var(--accent)"></span></div>
   </div>
 
-  <div id="rules" class="drawer" hidden>
-    <div class="drawer-hdr"><b>Auto-triage rules</b><button class="ghost" id="rulesClose">✕</button></div>
+  <div id="rules" role="dialog" aria-label="Auto-triage rules" class="drawer" hidden>
+    <div class="drawer-hdr"><b>Auto-triage rules</b><button class="ghost" id="rulesClose" aria-label="Close dialog">✕</button></div>
     <small>Project rules apply to <b>every agent</b> in a folder. To limit access to one lead, select its card and choose <b>Session pass</b>.</small>
     <div id="activePasses"></div>
     <small>Only trust folders you control. These exact Bash commands can run without a prompt, even while the office is closed. Review local Git configuration first. Legacy regex rules are inactive.</small>
@@ -537,21 +542,21 @@ dialog .rule-row{display:flex;padding:10px;gap:9px}
   <div id="reviewNotice" role="status"></div>
 </dialog>
 
-<div id="diffModal" class="modal-bg" hidden>
+<div id="diffModal" role="dialog" aria-modal="true" aria-labelledby="diffTitle" class="modal-bg" hidden>
   <div class="modal">
     <div style="display:flex;justify-content:space-between;align-items:center">
       <h2 id="diffTitle">Git Diff</h2>
-      <button class="ghost" id="diffClose">✕</button>
+      <button class="ghost" id="diffClose" aria-label="Close dialog">✕</button>
     </div>
-    <div class="modal-body"><div class="diff-box" id="diffContent" style="max-height:62vh"></div></div>
+    <div class="modal-body"><div class="diff-box" id="diffContent" tabindex="0" role="region" aria-label="File differences" style="max-height:62vh"></div></div>
   </div>
 </div>
 
-<div id="helpModal" class="modal-bg" hidden>
+<div id="helpModal" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" class="modal-bg" hidden>
   <div class="modal sm">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
       <h2>Keyboard Shortcuts</h2>
-      <button class="ghost" id="helpClose">✕</button>
+      <button class="ghost" id="helpClose" aria-label="Close dialog">✕</button>
     </div>
     <div class="kbd-grid">
       <kbd>1–9</kbd><span>Select agent in filtered list</span>
@@ -590,7 +595,25 @@ const T = {
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const cv = $('#c'), ov = $('#o'), g = cv.getContext('2d'), o = ov.getContext('2d');
-const TOKEN = '__TOKEN__';
+let TOKEN='';
+async function startOffice() {
+  // Clear the one-use launch fragment before displaying or storing anything.
+  const ticket=new URLSearchParams(location.hash.slice(1)).get('connect');
+  if (ticket) history.replaceState(null,'',location.pathname);
+  try { TOKEN=sessionStorage.getItem('crewfloor.session')||''; } catch {}
+  if(ticket) {
+    try {
+      const r=await fetch('/connect',{method:'POST',headers:{'X-Office-Pair':ticket}});
+      if(r.ok) {
+        TOKEN=(await r.json()).token;
+        try { sessionStorage.setItem('crewfloor.session',TOKEN); } catch {}
+      }
+    } catch {}
+  }
+  if(location.hash==='#demo') $('#demo').click(); else poll();
+  new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),2000)']))).onmessage=poll;
+}
+
 
 let th = 'mission', agents = [], projects = [], activity = [], rules = [], clis = {claude:true,codex:true}, lastHook = null;
 let demo = false, sel = null, hoverId = null, tab = 'agents', compactLabels = true;
@@ -1563,11 +1586,12 @@ $('#fullView').onclick=async()=>{
   syncFull();
 };
 document.addEventListener('fullscreenchange',syncFull);
+const motion=matchMedia('(prefers-reduced-motion: reduce)');
 let last = 0;
 function frame(ms) {
   const d = devicePixelRatio || 1, w = ov.clientWidth, h = ov.clientHeight;
   if (!w || !h || (quality.value==='eco' && ms-last<32)) { requestAnimationFrame(frame);return; }
-  const dt = Math.min(0.1, (ms - last)/1000 || 0.016); last = ms; t = ms/1000;
+  const dt = Math.min(0.1, (ms - last)/1000 || 0.016); last = ms; t = motion.matches ? 0 : ms/1000;
   const size=rasterSize(w,h,d,quality.value);
   K=size.block;
   fitCanvas(cv,g,size,w,h);
@@ -1579,9 +1603,13 @@ function frame(ms) {
   OY = (h - 17.5*S)/2 + 4.5*S + panY;
 
   const arr = [...bodies.values()];
-  moveAgents(arr,dt);
-
-  updateCat(dt);
+  if (motion.matches) {
+    for (const b of arr) { b.path=[]; [b.x,b.y]=b.to; b.boost=0; }
+    hearts.length=0;
+  } else {
+    moveAgents(arr,dt);
+    updateCat(dt);
+  }
   room();
   scene();
   drawOverlays();
@@ -1688,7 +1716,7 @@ async function cmdRaw(body) {
   if (demo) return demoCmd(body);
   try {
     const r = await fetch('/cmd', { method:'POST', headers:{'X-Office-Token':TOKEN}, body:JSON.stringify(body) });
-    if (!r.ok) return { message:'Refused. Reload the page.' };
+    if (!r.ok) return { message:r.status===403?'Reconnect from the Start menu or tray.':'Crewfloor request failed · HTTP '+r.status };
     return await r.json();
   } catch(e) { return { message:'Not connected.' }; }
 }
@@ -1857,7 +1885,13 @@ function showPanel(title,html) {
 }
 $('#reviewClose').onclick=()=>dialog.close();
 $('#conn').onclick=()=>{
-  if ($('#connTxt').textContent.includes('reload')) { location.reload(); return; }
+  if (!demo && !TOKEN) {
+    showPanel('Connect to Crewfloor',`<p>Open Crewfloor from the Windows Start menu or double-click the tray icon. The local app opens a connected tab using a one-time link.</p>
+      <p class="fine">Running from source? Run office.ps1 again without -NoBrowser. The demo works here without a connection.</p>
+      <button id="tryDemo">Try demo</button>`);
+    $('#tryDemo').onclick=()=>{dialog.close();$('#demo').click();};
+    return;
+  }
   if(isExpanded()) $('#fullView').click();
   openReview();
   $('#connections').open=true;
@@ -2195,7 +2229,7 @@ function showOverseer(id,prior=null) {
     $('#reviewScope').textContent=($('#reviewMode').value==='fresh'?
       'No worker history or task is passed. Project files and applicable client instructions are still visible.':
       'Includes the task, five recent steps and edit paths. These may contain sensitive text.')+
-      ($('#reviewProvider').value==='codex'?' Codex uses a read-only shell sandbox.':' Claude uses restricted file-reading tools.');
+      ($('#reviewProvider').value==='codex'?' Codex uses a read-only shell sandbox.':' Claude can inspect files but cannot compare Git revisions.');
     $('#reviewStart').disabled=!a||!$('#reviewProvider').value;
   };
   $('#reviewTarget').onchange=$('#reviewMode').onchange=$('#reviewProvider').onchange=refresh;
@@ -2374,6 +2408,7 @@ function renderReview() {
       ${['codex','claude'].map(s=>`<div class="review-item"><b>${providerName(s)} · ${demo?'Simulated':clis[s]?'CLI found':'CLI missing'}</b>
         <p>${demo?'Simulated hooks':esc(integration[s]||'Checking settings')} · ${agents.filter(a=>a.source===s&&a.hooked).length} sessions with hook signals</p>
         ${hookEvidence(s)}
+        ${demo?'':`<button data-config="${s}">Open ${s==='codex'?'hooks.json':'settings.json'} in Notepad</button>`}
         <p>${agents.some(a=>a.source===s&&a.hookVersion==='legacy')?'Older hook seen. Update the installed copy.':''}</p>
       </div>`).join('')}
       <p class="fine">Monitoring, the Director and local checks work without hooks. Only leads can receive direct orders. A recent event confirms that hook ran. It does not confirm delivery of an order.</p>
@@ -2394,6 +2429,7 @@ function renderReview() {
     const button=e.target.closest('button');
     if (!button) return;
     const d=button.dataset;
+    if (d.config && !demo) cmd({action:'viewHookConfig',source:d.config}).then(toast);
     if ('relay' in d) { showHelpers(); for(const box of $$('input[name=role]')) box.checked=box.value==='Relay'; }
     if ('fresh' in d) showOverseer(suggestions[+d.fresh].a.id,{mode:'fresh',source:'codex',brief:true,criteria:'Inspect current changes for concrete regressions. Prioritize a reproducible failure and one small test. Do not edit files.'});
     if ('start' in d) showOverseer(d.start);
@@ -2433,6 +2469,29 @@ $('#appAllow').onclick = () => answerApproval('allow');
 $('#appDeny').onclick = () => answerApproval('deny');
 $('#appNext').onclick = () => { appIdx++; approvalKey=''; renderApprovals(); };
 
+// Keep drawer focus predictable for mouse, keyboard and programmatic opens.
+for(const name of ['hire','bcast','rules','diffModal','helpModal']) {
+  const panel=$('#'+name);
+  const close=panel.querySelector('button[aria-label="Close dialog"]');
+  const modal=panel.getAttribute('aria-modal')==='true';
+  let previous=null;
+  new MutationObserver(()=>{
+    if (panel.hidden) {
+      if (previous?.isConnected && (panel.contains(document.activeElement)||document.activeElement===document.body)) previous.focus();
+      previous=null;
+    } else {
+      if(!previous) previous=document.activeElement;
+      if(!panel.contains(document.activeElement)) close.focus();
+    }
+  }).observe(panel,{attributes:true,attributeFilter:['hidden']});
+  if (modal) panel.addEventListener('keydown',e=>{
+    if(e.key==='Tab') {
+      e.preventDefault();
+      const content=panel.querySelector('[tabindex="0"]');
+      (content && document.activeElement===close ? content : close).focus();
+    }
+  });
+}
 // Drawers (Hire / Broadcast / Rules)
 function toggleDrawer(id) {
   const el = $(id), open = el.hidden;
@@ -2446,13 +2505,13 @@ function toggleDrawer(id) {
       $('#hProj').value='';
       $('#hCwd').value=roomList().find(p=>p.key===roomId)?.cwd||'';
     }
-    $('#hTask').focus();
+    queueMicrotask(()=>{ if(!el.hidden) $('#hTask').focus(); });
   }
   if (open && id == '#bcast') {
     $('#audience').innerHTML = '<option value="">All projects · active leads</option>' +
       roomList().filter(p=>p.cwd).map(p=>`<option value="${esc(p.cwd)}">${esc(p.cwd)}</option>`).join('');
     $('#audience').value = roomList().find(p=>p.key===roomId)?.cwd || '';
-    $('#bMsg').focus();
+    queueMicrotask(()=>{ if(!el.hidden) $('#bMsg').focus(); });
   }
   if (open && id == '#rules') {
     renderPasses();
@@ -2510,6 +2569,7 @@ function syncHireProjects() {
 }
 function updateCliWarn() {
   const src = $('#hSrc').value, ok = demo || clis[src];
+  $('#editWarning').hidden = src!=='claude'||demo;
   $('#cliWarn').hidden = !!ok;
   $('#cliWarn').textContent = ok ? '' : `Heads up: '${src}' CLI was not found on PATH.`;
 }
@@ -2616,7 +2676,7 @@ function renderApprovals() {
   $('#appTitle').textContent = wq.length > 1 ? `Approval needed (${appIdx+1}/${wq.length})` : 'Approval needed';
   if (seconds!==null) $('#appTitle').textContent+=' · '+seconds+'s';
   $('#appNext').hidden = wq.length < 2;
-  $('#appWho').innerHTML = `<b>${esc(agentName(a))}</b> · <span style="color:${srcColor(a)}">${a.source=='codex'?'Codex':'Claude Code'}</span> · ${esc(a.project)}`;
+  $('#appWho').innerHTML = `${a.askDetail?.child?'Subagent · ':''}<b>${esc(agentName(a))}</b> · <span style="color:${srcColor(a)}">${a.source=='codex'?'Codex':'Claude Code'}</span> · ${esc(a.project)}`;
   $('#appWho').title=a.cwd||'';
   if (!onFloor(a)) {
     const jump=document.createElement('button');
@@ -3065,7 +3125,7 @@ window.addEventListener('keydown', e => {
 // Rich interactive Demo Mode (with inline diff approval!)
 const demoHires=[];
 function fakeAgents() {
-  const r = Math.floor(Date.now() / 11000);
+  const r = motion.matches ? 0 : Math.floor(Date.now() / 11000);
   const defs = [
     {id:'demo-lead', sk:'demo-lead', src:'claude', proj:'agent-office', cwd:'C:\\Projects\\agent-office', branch:'feat/v2-hud', model:'claude-sonnet-4-5', task:'Build approval queue & interactive canvas camera', files:['index.html','office.ps1','hook.ps1'], tok:92000, tools:34},
     {id:'demo-sub1', sk:'demo-sub1', src:'claude', sub:true, parent:'demo-lead', proj:'agent-office', cwd:'C:\\Projects\\agent-office', branch:'feat/v2-hud', model:'claude-haiku-4-5', task:'Audit hook.ps1 for PowerShell 5.1 edge cases', files:['hook.ps1','install-hooks.ps1'], tok:31000, tools:14},
@@ -3111,8 +3171,13 @@ async function poll() {
       projects = [{source:'claude',cwd:'C:\\Projects\\agent-office'},{source:'codex',cwd:'C:\\Projects\\webapp-api'}];
       connEl.className = 'demo'; connTxt.textContent = 'Demo mode';
     } else {
+      if (!TOKEN) throw new Error('pair');
       const r = await fetch('/state',{headers:{'X-Office-Token':TOKEN}});
-      if (r.status===403) throw new Error('reload');
+      if (r.status===403) {
+        TOKEN='';
+        try { sessionStorage.removeItem('crewfloor.session'); } catch {}
+        throw new Error('pair');
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const j = await r.json();
       if (!demo) {
@@ -3134,7 +3199,7 @@ async function poll() {
       }
     }
   } catch(e) {
-    if (!demo) { agents = []; connEl.className = 'off'; connTxt.textContent = e.message==='reload'?'Server restarted · click to reload':'Not connected — run office.ps1'; }
+    if (!demo) { agents = []; connEl.className = 'off'; connTxt.textContent = e.message==='pair'?'Connect · open instructions':e.message.startsWith('HTTP ')?'Server error · '+e.message:'Not connected — run office.ps1'; }
   }
   if (loadLive) busy=false;
   if (loadLive && demo) return;
@@ -3172,8 +3237,7 @@ $('#demo').onclick = () => {
   render(); poll();
 };
 
-new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),2000)']))).onmessage = poll;
-if (location.hash==='#demo') $('#demo').click(); else poll();
+startOffice();
 requestAnimationFrame(frame);
 </script>
 </body>

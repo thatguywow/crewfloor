@@ -7,7 +7,7 @@ param(
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
-$version = '2.7.0'
+$version = '2.7.1'
 $startedAt = [DateTime]::UtcNow
 $url = "http://127.0.0.1:$Port/"
 $page = Join-Path $PSScriptRoot 'index.html'
@@ -163,17 +163,17 @@ function Remember-Project($source, $cwd) {
 }
 
 function Find-Cli($name) {
-  $cmd = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+  $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($cmd -and $cmd.Source) { return $cmd.Source }
   $candidates = @(
     (Join-Path $env:APPDATA "npm\$name.cmd"),
-    (Join-Path $env:APPDATA "npm\$name.ps1"),
     (Join-Path $env:LOCALAPPDATA "Programs\$name\$name.exe"),
     (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\$name.exe"),
     (Join-Path $HOME ".local\bin\$name.exe"),
     (Join-Path $HOME ".local\bin\$name.cmd"),
     (Join-Path $HOME ".cargo\bin\$name.exe"),
-    (Join-Path $HOME ".npm-global\bin\$name.cmd")
+    (Join-Path $HOME ".npm-global\bin\$name.cmd"),
+    (Join-Path $env:APPDATA "npm\$name.ps1")
   )
   foreach ($c in $candidates) {
     if ($c -and (Test-Path -LiteralPath $c)) { return $c }
@@ -460,12 +460,22 @@ function Get-Agents {
       }
     } catch { continue }
   }
+  # Build the recent marker index once. Old files usually need no other I/O.
+  $cutoff=$nowUtc.AddMinutes(-30)
+  $signals=@{}
+  foreach ($marker in Get-ChildItem -LiteralPath $state -File -Filter '*.hooked') {
+    if ($marker.LastWriteTimeUtc -ge $cutoff) { $signals[$marker.BaseName]=$marker.LastWriteTimeUtc }
+  }
   foreach ($src in @(@('claude', (Join-Path $claude 'projects')), @('codex', (Join-Path $codex 'sessions')))) {
     if (-not (Test-Path $src[1])) { continue }
     foreach ($f in Get-ChildItem $src[1] -Recurse -Filter *.jsonl -File) {
-      $mtime = [IO.File]::GetLastWriteTimeUtc($f.FullName)
+      $mtime = $f.LastWriteTimeUtc
       $live=if ($src[0] -eq 'codex') { $desktopRows[$f.Name] }
       if ($live.internal -and !$pending.ContainsKey($f.BaseName)) { $script:internalCount++; continue }
+      if ($mtime -lt $cutoff -and !$live -and !$signals.ContainsKey($f.BaseName) -and !$pending.ContainsKey($f.BaseName)) {
+        $cache.Remove($f.FullName)
+        continue
+      }
       $mark = Join-Path $state $f.BaseName
       $seen=$mtime
       if ($live.at) {
@@ -688,6 +698,16 @@ function Queue-OfficeMessage($key,$body) {
 }
 function Act($q) {
   $action = "$($q.action)"
+  if ($action -eq 'viewHookConfig') {
+    # Never accept a path or editor from the browser.
+    if ($q.source -cnotin 'claude','codex') { return @{ok=$false;message='Unknown provider.'} }
+    $config=if ($q.source -eq 'codex') { Join-Path $codex 'hooks.json' } else { Join-Path $claude 'settings.json' }
+    if (![IO.File]::Exists($config)) { return @{ok=$false;message='Hook settings file not found.'} }
+    try {
+      Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\notepad.exe') -ArgumentList ('"'+[IO.Path]::GetFullPath($config)+'"') -ErrorAction Stop
+      return @{ok=$true;message='Opening hook settings in Notepad.'}
+    } catch { return @{ok=$false;message='Could not open Notepad.'} }
+  }
   if ($action -eq 'workflow') { return Change-Workflow $q }
   if ($action -eq 'localCheck') {
     $paths=@()
@@ -870,64 +890,54 @@ function Act($q) {
   }
 }
 
-function Read-HttpRequest($stream) {
-  $ms = New-Object IO.MemoryStream
-  $buf = New-Object byte[] 4096
-  $headerEnd = -1
-  while ($headerEnd -lt 0) {
-    $n = $stream.Read($buf, 0, $buf.Length)
-    if ($n -le 0) { return $null }
-    $ms.Write($buf, 0, $n)
-    $arr = $ms.ToArray()
-    for ($i = 0; $i -le $arr.Length - 4; $i++) {
-      if ($arr[$i] -eq 13 -and $arr[$i+1] -eq 10 -and $arr[$i+2] -eq 13 -and $arr[$i+3] -eq 10) {
-        $headerEnd = $i
-        break
-      }
+# Buffer incomplete requests separately. No socket read waits for a browser
+# which preconnected or has only supplied part of a request.
+function Read-OfficeClient($pending) {
+  $client=$pending.client
+  $available=$client.Available
+  if (!$available) {
+    if ($client.Client.Poll(0,[Net.Sockets.SelectMode]::SelectRead)) { throw 'Closed' }
+    return
+  }
+  $count=[Math]::Min(65536,$available)
+  $chunk=New-Object byte[] $count
+  $read=$client.GetStream().Read($chunk,0,$count)
+  if (!$read) { throw 'Closed' }
+  $buffer=$pending.buffer
+  $buffer.Write($chunk,0,$read)
+  if (!$pending.request) {
+    $text=[Text.Encoding]::ASCII.GetString($buffer.GetBuffer(),0,[int]$buffer.Length)
+    $end=$text.IndexOf("`r`n`r`n",[StringComparison]::Ordinal)
+    if ($end -gt 65536 -or ($end -lt 0 -and $text.Length -gt 65536)) { throw 'Headers too large' }
+    if ($end -lt 0) { return }
+    $lines=$text.Substring(0,$end) -split "`r`n"
+    $parts=$lines[0] -split ' '
+    if ($parts.Length -ne 3) { throw 'Bad request' }
+    $headers=@{}
+    for ($i=1;$i -lt $lines.Count;$i++) {
+      $idx=$lines[$i].IndexOf(':')
+      if ($idx -lt 1) { throw 'Bad header' }
+      $name=$lines[$i].Substring(0,$idx).Trim()
+      if ($name -in 'transfer-encoding' -or ($headers.ContainsKey($name) -and $name -in 'content-length','host','x-office-token')) { throw 'Invalid header' }
+      $headers[$name]=$lines[$i].Substring($idx+1).Trim()
     }
-    if ($arr.Length -gt 65536 -and $headerEnd -lt 0) { return $null }
+    $length=0
+    if ($headers.ContainsKey('content-length') -and ![int]::TryParse($headers['content-length'],[ref]$length)) { throw 'Invalid length' }
+    if ($length -lt 0 -or $length -gt 2097152) { throw 'Bad length' }
+    $pending.offset=$end+4
+    $pending.length=$length
+    $pending.request=@{method=$parts[0];path=($parts[1] -split '\?',2)[0];headers=$headers;body=''}
   }
-  $all = $ms.ToArray()
-  $headText = [Text.Encoding]::ASCII.GetString($all, 0, $headerEnd)
-  $lines = $headText -split "`r`n"
-  if ($lines.Count -lt 1) { return $null }
-  $parts = $lines[0] -split ' '
-  if ($parts.Count -lt 2) { return $null }
-  $headers = @{}
-  for ($i = 1; $i -lt $lines.Count; $i++) {
-    $idx = $lines[$i].IndexOf(':')
-    if ($idx -gt 0) {
-      $headers[$lines[$i].Substring(0, $idx).Trim().ToLowerInvariant()] = $lines[$i].Substring($idx + 1).Trim()
-    }
-  }
-  $contentLen = 0
-  if ($headers.ContainsKey('content-length')) {
-    [void][int]::TryParse($headers['content-length'], [ref]$contentLen)
-  }
-  if ($contentLen -gt 2097152) { return $null }
-  $bodyStart = $headerEnd + 4
-  $already = $all.Length - $bodyStart
-  $bodyBytes = New-Object byte[] $contentLen
-  if ($already -gt 0) {
-    $copyLen = [Math]::Min($already, $contentLen)
-    [Array]::Copy($all, $bodyStart, $bodyBytes, 0, $copyLen)
-  } else {
-    $copyLen = 0
-  }
-  while ($copyLen -lt $contentLen) {
-    $n = $stream.Read($bodyBytes, $copyLen, $contentLen - $copyLen)
-    if ($n -le 0) { break }
-    $copyLen += $n
-  }
-  $rawPath = $parts[1]
-  $qIdx = $rawPath.IndexOf('?')
-  $cleanPath = if ($qIdx -ge 0) { $rawPath.Substring(0, $qIdx) } else { $rawPath }
-  return @{
-    method = $parts[0].ToUpperInvariant()
-    path = $cleanPath
-    headers = $headers
-    body = if ($contentLen -gt 0) { [Text.Encoding]::UTF8.GetString($bodyBytes, 0, $copyLen) } else { '' }
-  }
+  if ($buffer.Length -lt $pending.offset+$pending.length) { return }
+  $pending.request.body=[Text.Encoding]::UTF8.GetString($buffer.GetBuffer(),$pending.offset,$pending.length)
+  return $pending.request
+}
+
+function Open-OfficePage {
+  # Only a local launch supplies a short-lived, single-use pairing code.
+  $code=[guid]::NewGuid().ToString('N')
+  $pairings[$code]=[DateTime]::UtcNow.AddSeconds(90)
+  Start-Process ($url+'#connect='+$code)
 }
 
 function Send-HttpResponse($stream, $statusCode, $statusText, $contentType, $bodyText) {
@@ -945,20 +955,31 @@ function Send-HttpResponse($stream, $statusCode, $statusText, $contentType, $bod
   $stream.Flush()
 }
 
+$signalName="Local\Crewfloor.Open.$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value).$Port"
 $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, $Port)
 try {
   $listener.Start()
 } catch {
   Write-Log "TcpListener start failed on $url : $($_.Exception.Message)"
-  if (-not $NoBrowser) { Start-Process $url }
+  if (!$NoBrowser) {
+    try {
+      $existing=[Threading.EventWaitHandle]::OpenExisting($signalName)
+      [void]$existing.Set()
+      $existing.Dispose()
+      exit 0
+    } catch {}
+  }
   exit 1
 }
 
+$pairings=@{}
+$clients=New-Object Collections.ArrayList
+$openSignal=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$signalName)
 if ($Tray) {
   try { . (Join-Path $PSScriptRoot 'tray.ps1') }
   catch { Write-Log "Tray unavailable: $($_.Exception.Message)"; $trayIcon=$null }
 }
-if (-not $NoBrowser) { Start-Process $url }
+if (!$NoBrowser) { Open-OfficePage }
 Write-Host "Agent Office v$version is open at $url"
 $nextLaunchCheck = [DateTime]::MinValue
 
@@ -975,17 +996,42 @@ try {
     if ($trayIcon) {
       try { Update-OfficeTray } catch { Write-Log "Tray: $($_.Exception.Message)" }
       if ($trayState.quit) { break }
-      if (!$listener.Pending()) { Start-Sleep -Milliseconds 75; continue }
-    } elseif (($launches.Count -or $workflow.watched.Count) -and !$listener.Pending()) { Start-Sleep -Milliseconds 120; continue }
-    $client = $null
+    }
+    if ($openSignal -and $openSignal.WaitOne(0)) { Open-OfficePage }
+    foreach ($code in @($pairings.Keys)) {
+      if ($pairings[$code] -lt [DateTime]::UtcNow) { $pairings.Remove($code) }
+    }
+    if ($listener.Pending()) {
+      $incoming=$listener.AcceptTcpClient()
+      if ($clients.Count -ge 32) { $incoming.Close() }
+      else {
+        $incoming.SendTimeout=1000
+        [void]$clients.Add(@{client=$incoming;buffer=[IO.MemoryStream]::new();until=[DateTime]::UtcNow.AddSeconds(5)})
+      }
+    }
+    $req=$null
+    foreach ($pending in @($clients)) {
+      try {
+        if ([DateTime]::UtcNow -ge $pending.until) { throw 'Timed out' }
+        $req=Read-OfficeClient $pending
+        if (!$req) { continue }
+        $client=$pending.client
+        $pending.buffer.Dispose()
+        $clients.Remove($pending)
+        break
+      } catch {
+        $pending.client.Close()
+        $pending.buffer.Dispose()
+        $clients.Remove($pending)
+      }
+    }
+    if (!$req) {
+      if ($clients.Count) { Start-Sleep -Milliseconds 10 } else { Start-Sleep -Milliseconds 60 }
+      continue
+    }
+    $stream=$null
     try {
-      $client = $listener.AcceptTcpClient()
-      $client.ReceiveTimeout = 5000
-      $client.SendTimeout = 5000
-      $stream = $client.GetStream()
-      $req = Read-HttpRequest $stream
-      if (-not $req) { continue }
-
+      $stream=$client.GetStream()
       $path = $req.path
       $status = 200
       $statusText = 'OK'
@@ -1008,6 +1054,12 @@ try {
           codexCli = [bool](Find-Cli 'codex')
           lastHook = $lastHook
         } -Compress
+      } elseif ($path -eq '/connect') {
+        $code=$req.headers['x-office-pair']
+        if ($req.method -eq 'POST' -and $code -and $pairings[$code] -gt [DateTime]::UtcNow) {
+          $pairings.Remove($code)
+          $body=ConvertTo-Json @{token=$token} -Compress
+        } else { $status=403; $statusText='Forbidden'; $body='{}' }
       } elseif ($path -eq '/state' -and $req.headers['x-office-token'] -cne $token) {
         $status = 403; $statusText = 'Forbidden'; $body = '{}'
       } elseif ($path -eq '/state') {
@@ -1052,14 +1104,19 @@ try {
         } else {
           $status = 403; $statusText = 'Forbidden'; $body = '{}'
         }
-      } else {
+      } elseif ($path -in '/','/index.html' -and $req.method -eq 'GET') {
         $type = 'text/html; charset=utf-8'
-        $body = [IO.File]::ReadAllText($page, [Text.Encoding]::UTF8).Replace('__TOKEN__', $token)
+        $body = [IO.File]::ReadAllText($page, [Text.Encoding]::UTF8)
+      } else {
+        $status=404; $statusText='Not Found'; $body='{}'
       }
 
       Send-HttpResponse $stream $status $statusText $type $body
     } catch {
       Write-Log "Request error: $($_.Exception.Message)"
+      if ($stream) {
+        try { Send-HttpResponse $stream 500 'Internal Server Error' 'application/json' '{"message":"Crewfloor request failed. Check the local server log."}' } catch {}
+      }
     } finally {
       if ($client) {
         try { $client.Close() } catch {}
@@ -1068,6 +1125,8 @@ try {
   }
 } finally {
   try { $listener.Stop() } catch {}
+  if ($openSignal) { $openSignal.Dispose() }
+  foreach ($pending in $clients) { $pending.client.Close(); $pending.buffer.Dispose() }
   if ($trayIcon) {
     $trayIcon.Visible = $false
     $trayIcon.Dispose()

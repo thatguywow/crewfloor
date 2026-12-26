@@ -7,17 +7,7 @@ $ErrorActionPreference = 'Stop'
 $utf8NoBom = New-Object Text.UTF8Encoding($false)
 $hookScript = (Join-Path $PSScriptRoot 'hook.ps1') -replace '\\', '/'
 $cmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File "' + $hookScript + '"'
-$pattern = 'agent[-_ ]?office[^"'']*[/\\]hook\.ps1'
-
-function Is-OfficeHook($h) {
-  if (-not $h) { return $false }
-  $c = "$($h.command)"
-  if (-not $c) { return $false }
-  $norm = $c -replace '\\', '/'
-  if ($norm.ToLowerInvariant().Contains($hookScript.ToLowerInvariant())) { return $true }
-  if ($norm -match $pattern) { return $true }
-  return $false
-}
+. (Join-Path $PSScriptRoot 'hook-config.ps1')
 
 function Set-Hooks($file, $events) {
   $parent = Split-Path $file
@@ -57,7 +47,7 @@ function Set-Hooks($file, $events) {
         continue
       }
       # Preserve sibling hooks inside the same matcher group!
-      $innerKeep = @($entry.hooks | Where-Object { $_ -and -not (Is-OfficeHook $_) })
+      $innerKeep = @($entry.hooks | Where-Object { $_ -and -not (Test-OfficeHook $_ $PSScriptRoot) })
       if ($innerKeep.Count -gt 0) {
         $copy = $entry.PSObject.Copy()
         $copy | Add-Member hooks $innerKeep -Force
@@ -93,5 +83,5 @@ function Set-Hooks($file, $events) {
 $claude = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $codex = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 $events = @('PermissionRequest', 'PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop')
-Set-Hooks (Join-Path $claude 'settings.json') ($events + 'PostToolUseFailure')
+Set-Hooks (Join-Path $claude 'settings.json') ($events + @('PostToolUseFailure','Interrupt'))
 Set-Hooks (Join-Path $codex 'hooks.json') $events
