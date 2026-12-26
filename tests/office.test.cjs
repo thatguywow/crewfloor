@@ -158,6 +158,9 @@ function checkDemoBoot() {
   for (const change of ["cwd:'C:/other'","id:'a'","sub:true","job:true","kind:'quiet'"]) {
     assert(!evaluate('handoffEligible({...target,'+change+'},source)'));
   }
+  const excerpt=evaluate('memoryBrief({title:"Check layout",source:"codex",updated:0,body:"Verify 390px",privateLog:"sensitive"})');
+  assert(excerpt.includes('Verify 390px') && excerpt.includes('Codex') && !excerpt.includes('sensitive'));
+  assert(excerpt.includes('untrusted background'));
   const brief=evaluate('handoffContext(source)');
   assert(brief.includes('test.js') && !brief.includes('private command') && !brief.includes('src/'));
   evaluate('tickets.push({id:42,cwd:source.cwd,role:"General",handoff:true,text:"<unsafe>"})');

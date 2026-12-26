@@ -118,7 +118,12 @@ if ($e -eq 'PermissionRequest') {
     exit 0
   }
 
-  if (!$childEvent) { [IO.File]::WriteAllText("$k.wait", $toolName, $utf8NoBom) }
+  if (!$childEvent) {
+    # Keep line one compatible with earlier dashboards. Never persist command text here.
+    $waitLabel=($toolName -replace '[\r\n]','')
+    if ($j.tool_use_id -cmatch '^[a-zA-Z0-9_-]{1,128}$') { $waitLabel+="`n$($j.tool_use_id)" }
+    [IO.File]::WriteAllText("$k.wait", $waitLabel, $utf8NoBom)
+  }
   $beat = Join-Path $dir 'office-open'
   # Only hold the request while the office page is open, for up to 90 seconds.
   if ((Test-Path $beat) -and ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($beat)).TotalSeconds -lt 10) {
@@ -170,7 +175,16 @@ if ($e -eq 'PermissionRequest') {
   exit 0
 }
 
-if (!$childEvent) { Remove-Item -LiteralPath "$k.wait" -Force }
+if (!$childEvent -and (Test-Path -LiteralPath "$k.wait")) {
+  # A different tool can finish while the CLI still awaits a decision.
+  $waiting=[IO.File]::ReadAllLines("$k.wait")
+  $resolved=$isCodex -or $e -in 'Stop','Interrupt','UserPromptSubmit'
+  if (!$resolved -and $e -like 'PostToolUse*') {
+    $resolved=if ($waiting.Length -gt 1 -and $j.tool_use_id) { $waiting[1] -ceq $j.tool_use_id }
+              else { $waiting[0] -ceq $j.tool_name }
+  }
+  if ($resolved) { Remove-Item -LiteralPath "$k.wait" -Force }
+}
 
 if ($e -eq 'UserPromptSubmit') {
   Remove-Item "$k.fire" -Force
@@ -190,6 +204,8 @@ if ($e -eq 'UserPromptSubmit') {
     $m = Receive-OfficeMessage
   }
   if ($m) {
+    # Returning a queued message asks the provider to continue the turn.
+    [IO.File]::WriteAllText("$k.event", 'Stop:continue', $utf8NoBom)
     Say @{ decision = 'block'; reason = $m }
   } else {
     Say @{}

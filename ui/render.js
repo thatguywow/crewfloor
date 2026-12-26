@@ -347,6 +347,7 @@ function renderProjects() {
       </div>
       ${p.cwd ? `<div class="proj-path">${esc(p.cwd)}</div>` : ''}
       <div class="proj-stats">
+        ${p.cwd&&!demo?`<button data-memory="${esc(p.cwd)}" title="Review project notes and checkpoints">Memory</button>`:''}
         <span>${p.active} active</span>
         ${isWatched(p.cwd)?'<span class="verified">Auto checks on</span>':''}
         ${p.waiting ? `<span style="color:#d64555">${p.waiting} waiting</span>` : ''}
@@ -356,6 +357,7 @@ function renderProjects() {
       ${budgetLine(p.key)}
       ${plan?`<div class="check-receipt"><div><b>Change coverage · ${fmtTime(plan.ts)}</b><p>${esc(plan.summary)}</p></div><button data-coverage="${esc(p.key)}">Inspect</button></div>`:''}
     </div>`}).join('') || `<div class="empty"><b>No projects remembered yet</b>Run a session or hire into a folder to track it here.</div>`;
+  $$('[data-memory]').forEach(b=>b.onclick=()=>showMemory(b.dataset.memory));
   $$('[data-room]').forEach(b=>b.onclick=()=>changeRoom(b.dataset.room));
   $$('[data-limit]').forEach(b=>b.onclick=()=>{
     const key=b.dataset.limit;

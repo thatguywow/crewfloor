@@ -13,7 +13,7 @@ try {
   $script=$script.Replace('$env:CODEX_HOME','($null)').Replace('$env:CLAUDE_CONFIG_DIR','($null)')
   $script=$script.Replace('$agents = @(Get-Agents)','if (Test-Path "$PSScriptRoot\fault") { throw "fixture sensitive detail" }; $agents = @(Get-Agents)')
   # No provider or editor actions should be reachable in the test server.
-  $script=$script.Replace('$res = Act $q','$res = @{ok=$false}')
+  $script=$script.Replace('$res = Act $q','$res = if ($q.action -ceq "memory") { Invoke-ProjectMemory $q } else { @{ok=$false} }')
   $script=$script.Replace("Start-Process (`$url+'#connect='+`$code)",'[IO.File]::WriteAllText((Join-Path $PSScriptRoot "paired.txt"),$code)')
   [IO.File]::WriteAllText($fixture,$script)
   $l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
@@ -58,6 +58,17 @@ try {
   if ($code -ne 403) {throw 'Pairing should be one-time'}
   $headers=@{'X-Office-Token'=$ticket.token}
   if (!(Invoke-RestMethod "$base/state" -Headers $headers).version) {throw 'Authenticated state missing'}
+  $request=@{action='memory';op='save';cwd=$box;kind='Note';source='user';days=7;title='Local note';body='hidden checkpoint fixture'} | ConvertTo-Json -Compress
+  $code=200
+  try { $null=Invoke-RestMethod "$base/cmd" -Method Post -Body $request } catch { $code=[int]$_.Exception.Response.StatusCode }
+  if ($code -ne 403 -or (Test-Path "$box\.agent-office\memory.sqlite")) { throw 'Anonymous memory access' }
+  $put=Invoke-RestMethod "$base/cmd" -Method Post -Headers $headers -Body $request
+  if (!$put.ok) { throw "Memory fixture save failed: $($put.message)" }
+  $read=@{action='memory';op='read';cwd=$box;id=$put.id} | ConvertTo-Json -Compress
+  $note=Invoke-RestMethod "$base/cmd" -Method Post -Headers $headers -Body $read
+  if ($note.note.body -ne 'hidden checkpoint fixture') {throw 'Authenticated note read failed'}
+  $pageState=(Invoke-WebRequest -UseBasicParsing "$base/state" -Headers $headers).Content
+  if ($pageState.Contains('hidden checkpoint fixture') -or $pageState.Contains($put.id)) {throw 'Memory leaked into polling'}
   $idle=New-Object Net.Sockets.TcpClient('127.0.0.1',$port)
   Start-Sleep -Milliseconds 150
   $timing=[Diagnostics.Stopwatch]::StartNew()

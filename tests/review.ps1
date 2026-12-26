@@ -19,13 +19,19 @@ try {
   $code=[IO.File]::ReadAllText("$root\hook.ps1").Replace('Join-Path $HOME ', 'Join-Path $PSScriptRoot ')
   [IO.File]::WriteAllText($hook,$code)
   $base=Join-Path $state 'parent'
-  function Send-TestEvent($event,$agent='') {
+  function Send-TestEvent($event,$agent='',$toolId='') {
     $payload=@{hook_event_name=$event;transcript_path="$box\parent.jsonl";cwd=$box;tool_name='Read'}
     if ($agent) { $payload.agent_id=$agent }
+    if ($toolId) { $payload.tool_use_id=$toolId }
     $json=$payload | ConvertTo-Json -Compress | powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hook
     if ($LASTEXITCODE) {throw 'Test hook failed'}
     if ($json) { return ($json|ConvertFrom-Json) }
   }
+  $null=Send-TestEvent 'PermissionRequest' '' 'tool_A'
+  $null=Send-TestEvent 'PostToolUse' '' 'tool_B'
+  Verify-Case (Test-Path "$base.wait") 'Parallel tool of the same type leaves the requested tool waiting'
+  $null=Send-TestEvent 'PostToolUseFailure' '' 'tool_A'
+  Verify-Case (!(Test-Path "$base.wait")) 'Matching failure clears the correct wait'
   [IO.File]::WriteAllText("$base.fire",'')
   $blocked=Send-TestEvent 'PreToolUse'
   Verify-Case ($blocked.continue -eq $false -and $blocked.hookSpecificOutput.permissionDecision -eq 'deny') 'Dismissal explicitly denies current Claude tool'

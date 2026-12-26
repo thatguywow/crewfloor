@@ -1,2 +1,2 @@
 # Only the browser assets below can be installed and served. Never resolve a URL as a filesystem path.
-$officeAssets = @('ui/styles.css', 'ui/scene.js', 'ui/input.js', 'ui/api.js', 'ui/panels.js', 'ui/render.js', 'ui/demo.js', 'ui/start.js')
+$officeAssets = @('ui/styles.css', 'ui/scene.js', 'ui/input.js', 'ui/api.js', 'ui/panels.js', 'ui/memory.js', 'ui/render.js', 'ui/demo.js', 'ui/start.js')

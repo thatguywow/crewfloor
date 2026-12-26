@@ -1,4 +1,10 @@
-# Agent Office next steps
+# Crewfloor next steps
+
+## Continuity and integration
+
+- Validate project memory and handoffs in both directions with independent CLI sessions. Record which results came from fixtures. Keep saved notes opt-in for each handoff and out of fresh-eyes reviews.
+- After that, finish message receipts, package a standalone interactive demo with live endpoints disabled, and consider opt-in overseer suggestions after a run. Show scope and expected provider usage before requesting any paid review.
+- Before a stable release, exercise upgrade and rollback with an existing workflow, hooks, tray shortcut and database. Keep the prior stable release available.
 
 ## First priority
 
@@ -14,7 +20,6 @@
 - **Verification gaps.** Offer an opt-in project profile listing the test commands an owner has vetted. Preview exact commands and ask before execution. Show the difference between marker checks, syntax checks and tests.
 - **Read-only review by exception.** Suggest a small fresh-eyes review when a shared path also has a failed check. Show the exact paths, scope and estimated input before a user launches it.
 - **Project budgets.** Show cumulative observed token deltas with coverage gaps. Let users set warnings per project and offer a local check first.
-- **Privacy mode.** Hide folder paths and chat titles for screen sharing while retaining status and counts.
 
 - **Usage history.** Track provider-specific cumulative deltas across polls, deduplicate Claude message IDs, handle counter resets and model changes, then add a daily wall chart with editable rates. Mark gaps instead of inferring spend from the latest context size.
 - **Quiet hours.** Mute notification sounds on a local schedule while keeping tray counts and deadlines visible.

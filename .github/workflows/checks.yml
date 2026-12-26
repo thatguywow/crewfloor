@@ -12,6 +12,12 @@ jobs:
           node-version: '24'
       - name: Check the local turn adapter
         run: node tests/desktop.test.cjs
+      - name: Check private project memory and the PowerShell bridge
+        shell: powershell
+        run: |
+          node --no-warnings tests/memory.test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/memory.ps1
       - name: Check JavaScript and simulate foot traffic
         run: node tests/office.test.cjs
       - name: Check launch cancellation and Git preview workers

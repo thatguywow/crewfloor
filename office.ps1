@@ -8,7 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
-$version = '2.8.0-rc.1'
+$version = '2.8.0-rc.2'
 $startedAt = [DateTime]::UtcNow
 $url = "http://127.0.0.1:$Port/"
 $page = Join-Path $PSScriptRoot 'index.html'
@@ -234,7 +234,8 @@ function Extract-File($x) {
 }
 
 function Parse($f, $source, $tailBytes = 262144) {
-  $sub = [bool]($f.FullName -match 'subagents')
+  # A project slug may itself contain the word "subagents".
+  $sub = [bool]($f.FullName -match '[/\\]subagents[/\\][^/\\]+\.jsonl$')
   $parentId = ''
   if ($sub -and $f.FullName -match '([0-9a-f]{8}-[0-9a-f-]{27})[/\\]subagents[/\\]') {
     $parentId = $matches[1]
@@ -288,22 +289,34 @@ function Parse($f, $source, $tailBytes = 262144) {
     if ($header -match '"agent_role"\s*:\s*"([^"]+)"') { $a.providerRole=Short $matches[1] 50 }
   }
 
+  # A Claude name may occur only near the start of a long session.
+  if ($source -eq 'claude' -and $f.Length -gt $tailBytes) {
+    foreach ($line in ($head -split "\n")) {
+      if ($line -notmatch '"(agentName|customTitle)"') { continue }
+      try { $row=$line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+      if ($row.isSidechain -and !$a.sub) { continue }
+      if ($row.agentName) { $a.providerName=Short $row.agentName 128 }
+      if (!$a.sub -and $row.customTitle) { $a.providerName=Short $row.customTitle 128 }
+    }
+  }
+
   $errs = 0
   $eventsSeen = 0
   foreach ($line in ((Chunk $f.FullName $tailBytes $true) -split "`n")) {
     if (-not $line -or $line.Length -lt 2) { continue }
     try { $j = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
-    $eventsSeen++
+    if ($source -eq 'claude' -and $j.isSidechain -and !$a.sub) { continue }
+    if ($source -ne 'claude' -or ($j.type -in 'user','assistant' -and !$j.isMeta)) { $eventsSeen++ }
     $tools = @()
     if ($j.gitBranch -and "$($j.gitBranch)" -ne '') { $a.branch = "$($j.gitBranch)" }
     if ($source -eq 'claude') {
       if ($j.agentName) { $a.providerName=Short $j.agentName 128 }
       if (!$a.sub -and $j.customTitle) { $a.providerName=Short $j.customTitle 128 }
-      if ($j.isSidechain -and -not $a.sub) { continue }
       $c = $j.message.content
       $u = $j.message.usage
-      if ($j.message.model) { $a.model = "$($j.message.model)" }
-      if ($u) {
+      $synthetic=$j.message.model -eq '<synthetic>'
+      if (!$synthetic -and $j.message.model) { $a.model = "$($j.message.model)" }
+      if (!$synthetic -and $u) {
         $a.inTok = [int]$u.input_tokens
         $a.cacheTok = [int]$u.cache_read_input_tokens
         $a.writeTok = [int]$u.cache_creation_input_tokens
@@ -315,7 +328,9 @@ function Parse($f, $source, $tailBytes = 262144) {
           if ($b.type -eq 'tool_result') {
             if ($b.is_error) {
               $errs++
-              $errText = if ($b.content -is [string]) { $b.content } else { '' }
+              $errText = if ($b.content -is [string]) { $b.content } else {
+                ($b.content | Where-Object { $_.type -eq 'text' } | Select-Object -First 1).text
+              }
               if ($errText) { $a.lastError = Short $errText 120 }
             } else {
               $errs = 0
@@ -430,11 +445,12 @@ function Parse($f, $source, $tailBytes = 262144) {
     }
   }
 
-  # If the 256KB tail held only a huge single JSON line, retry once with 1MB
+  # A huge line or bookkeeping rows can fill the tail. Retry once with 1 MB.
   if ($eventsSeen -eq 0 -and $tailBytes -lt 1048576 -and $f.Length -gt $tailBytes) {
     return Parse $f $source 1048576
   }
 
+  if ($source -eq 'claude' -and !$eventsSeen) { $a.noTurnInTail=$true }
   $a.errors = $errs
   if ($errs -ge 3 -and $a.kind -ne 'done') {
     $a.kind = 'wait'
@@ -520,6 +536,12 @@ function Get-Agents {
               $d[$key] = $old.data[$key]
             }
           }
+          if ($old -and $len -ge $old.len -and $src[0] -eq 'claude') {
+            if (!$d.providerName) { $d.providerName=$old.data.providerName }
+            if ($d.noTurnInTail) {
+              foreach ($field in 'kind','now','pending','lastError','errors','edits','files','log') { $d[$field]=$old.data[$field] }
+            }
+          }
           if (-not $d.task -and $old) { $d.task = $old.data.task }
           if (-not $d.cwd -and $old) { $d.cwd = $old.data.cwd; $d.project = $old.data.project }
           if (-not $d.started -and $old) { $d.started = $old.data.started }
@@ -540,10 +562,12 @@ function Get-Agents {
           $a.hookAge=[int][Math]::Max(0,($nowUtc-$hookTime).TotalSeconds)
           if (Test-Path -LiteralPath "$mark.event") {
             $event=[IO.File]::ReadAllText("$mark.event")
-            if ($event -in 'UserPromptSubmit','Stop','PreToolUse','PostToolUse','PermissionRequest') { $a.lastHookEvent=$event }
+            if ($event -eq 'Stop:continue') { $a.lastHookEvent='Stop' }
+            elseif ($event -in 'UserPromptSubmit','Stop','PreToolUse','PostToolUse','PostToolUseFailure','PermissionRequest','Interrupt') { $a.lastHookEvent=$event }
             if ($hookTime -gt $mtime -and (!$live -or $hookTime -gt $turnTime.AddSeconds(1))) {
               if ($event -eq 'Stop') { $a.kind='done'; $a.now='Finished the turn'; $a.pending=$false }
-              elseif ($event -in 'UserPromptSubmit','PreToolUse','PostToolUse') {
+              elseif ($event -eq 'Interrupt') { $a.kind='done'; $a.now='Interrupted'; $a.pending=$false }
+              elseif ($event -in 'UserPromptSubmit','PreToolUse','PostToolUse','PostToolUseFailure','Stop:continue') {
                 $a.kind=if ($event -eq 'PreToolUse') { 'run' } else { 'think' }
                 $a.now='Turn in progress'
               }
@@ -605,6 +629,7 @@ $officeRoot = Split-Path -Parent $page
 . (Join-Path $PSScriptRoot 'operations.ps1')
 . (Join-Path $PSScriptRoot 'git-jobs.ps1')
 . (Join-Path $PSScriptRoot 'workflow.ps1')
+. (Join-Path $PSScriptRoot 'memory.ps1')
 
 function Quote-Arg($s) {
   if ("$s" -match '[\s"]') { return '"' + ("$s" -replace '"', '\"') + '"' }
@@ -718,6 +743,7 @@ function Act($q) {
   }
   if ($action -eq 'cancelLaunch') { return Stop-OfficeLaunch $q }
   if ($action -eq 'diffResult') { return Get-OfficeDiff $q.key }
+  if ($action -eq 'memory') { return Invoke-ProjectMemory $q }
   if ($action -eq 'workflow') { return Change-Workflow $q }
   if ($action -eq 'localCheck') {
     $paths=@()

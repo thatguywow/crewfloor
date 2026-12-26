@@ -237,12 +237,22 @@ namespace Crewfloor {
 
     readonly SafeFileHandle job = CreateJobObject(IntPtr.Zero, null);
     public Process Root { get; private set; }
+    bool settled;
+    bool HasActiveProcesses() {
+      Accounting data;
+      if (!QueryInformationJobObject(job, 1, out data, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero))
+        throw new Win32Exception();
+      return data.active != 0;
+    }
     public bool Active {
       get {
-        Accounting data;
-        if (!QueryInformationJobObject(job, 1, out data, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero))
-          throw new Win32Exception();
-        return data.active != 0;
+        // Windows may signal the launcher before retiring a short-lived console
+        // helper. Check once for a settling job, keeping real descendants owned.
+        if (!settled && Root.HasExited) {
+          settled = true;
+          if (System.Threading.SpinWait.SpinUntil(() => !HasActiveProcesses(), 75)) return false;
+        }
+        return HasActiveProcesses();
       }
     }
     public void StopOnClose() {

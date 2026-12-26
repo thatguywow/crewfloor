@@ -138,6 +138,19 @@ Select an agent and choose **Hand off**. Add the next step and check the suggest
 
 **Save for later** keeps the brief as a local task in **Review**. Reopen or remove it there. This is plain text in the local workflow file. Demo briefs stay in the tab. No transcript is automatically attached.
 
+## Shared project memory
+
+Use **Projects → Memory → New note** to save a decision, checkpoint, verification result, blocker or short note. Give it a searchable title and a source label. A label records your attribution. Verify claims against current files and test results. Notes belong to the full Windows project folder. Another checkout, nested folder or worktree has separate notes.
+
+- **Continue a task** by opening a note and choosing **Draft handoff**. Add the next step, check the text and choose the recipient. You can also use **Hand off → Add from project memory** to preview a note and append it to an existing brief.
+- **Save progress** with **Hand off → Create checkpoint**. Review the title, context, attribution and lifetime, then select **Save note**. A checkpoint is reusable context. **Save for later** keeps a separate task in Review.
+- **Stay in control** by selecting what to share. Crewfloor never automatically adds the notes to provider prompts, approval hooks or overseer reviews. The dashboard fetches titles and metadata on demand, then reads only the selected entry. Demo mode has no memory access.
+- **Manage retention** by editing or deleting a note. Choose 7, 30 or 90 days, or keep it until deletion. Expired notes disappear from queries and are purged on the next successful write to that project. Copies in drafts, queued tasks or provider history have separate lifetimes. If another tab changes a note first, reopen it to reconcile edits.
+
+The optional store uses Node 24 with built-in SQLite. It is created at `~/.agent-office/memory.sqlite` on first save, outside the repository and separate from provider files. It holds up to 60 current notes per project, with 1,200 characters per note. The database is local plain text. Anyone who can access that Windows account or a paired dashboard can potentially read it. Keep secrets out. Folder scoping prevents accidental mixing and does not enforce filesystem permissions. The same folder can change branches, so include the commit when recording evidence.
+
+A coding assistant working in this checkout can read selected context when asked. Run `node --no-warnings memory.cjs list` for current-folder titles and IDs. Then run `node --no-warnings memory.cjs read NOTE_ID` with the selected ID. In another project, invoke the installed script by absolute path **from that project's folder**. No API credentials, cloud sync or automatic transcript import are involved.
+
 ## Run controls
 
 **Hire** and **Review** offer an optional timer from 5 minutes to 4 hours. The default is unlimited. Under **Review → Launches & reports**, **Stop run** asks for confirmation before stopping that run and its child processes. Only new hires and reviews started by this server are eligible. External sessions, resumed sessions and local helpers have no stop button.
@@ -201,17 +214,19 @@ State and persistent metadata (remembered projects, nicknames, server log) live 
 - `POST /connect` — Exchanges a launcher-issued `X-Office-Pair` code once
 - `GET /state` — Requires the page's `X-Office-Token` header. Returns live agents, remembered projects, activity, integration status, launch records and reports
 - `GET /health` — Server version, uptime, CLI status
-- `POST /cmd` — Token-protected actions (`allow`, `deny`, `msg`, `hire`, `resume`, `broadcast`, `rename`, `fire`, `dismiss`, `saveRules`, `viewHookConfig`, `openFolder`, `openTerminal`, `gitDiff`, `sessionPass`, `review`, `localCheck`, `workflow`)
+- `POST /cmd` — Token-protected actions (`allow`, `deny`, `msg`, `hire`, `resume`, `broadcast`, `rename`, `fire`, `dismiss`, `saveRules`, `viewHookConfig`, `openFolder`, `openTerminal`, `gitDiff`, `sessionPass`, `review`, `localCheck`, `workflow`, `memory`, `diffResult`, `cancelLaunch`)
 
 ## Interface layout
 
-Edit markup in `index.html` and styling in `ui/styles.css`. Browser scripts in `ui/` run in page order and share a scope. The scene and input files handle the floor and camera. API, panels and render handle commands, forms and dashboard updates. Demo and start provide fixture data and startup. When adding an asset, update both the page and `ui-assets.ps1`. The installer and server use that list. No bundler is required.
+Edit markup in `index.html` and styling in `ui/styles.css`. Browser scripts in `ui/` run in page order and share a scope. The scene and input files handle the floor and camera. API, panels and render handle commands, forms and dashboard updates. Memory handles project notes and the handoff picker. Demo and start provide fixture data and startup. When adding an asset, update both the page and `ui-assets.ps1`. The installer and server use that list. No bundler is required.
 
 ## Development checks
 
 ```powershell
 node tests/office.test.cjs
 node tests/desktop.test.cjs
+node --no-warnings tests/memory.test.cjs
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/memory.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/launches.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/git-jobs.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/verification.ps1
