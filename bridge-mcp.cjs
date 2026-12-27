@@ -149,6 +149,7 @@ if (require.main===module) {
   // The client closed the session, so stop waiting and let the process end.
   input.on('close',()=>context.stopWait?.());
   input.on('line',async line=>{
+    line=line.replace(/^\uFEFF+/,''); // Some Windows shells put a byte order mark before the first piped line.
     if (!line.trim()) return;
     let message;
     try { message=JSON.parse(line); }

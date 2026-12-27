@@ -528,6 +528,7 @@ function protocol() {
     {encoding:'utf8',cwd:tmp,env:{...process.env,USERPROFILE:tmp,HOME:tmp,CLAUDE_PROJECT_DIR:path.join(tmp,'claude only')},input:'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bridge_status","arguments":{}}}\n'}).stdout.trim().split('\n')[0]);
   const where=(...a)=>JSON.parse(start2(...a).result.content[0].text).project;
   assert.equal(where('codex'),tmp);
+  assert.match(spawnSync(process.execPath,['--no-warnings',require.resolve('../bridge-mcp.cjs'),'--role','codex','--project',tmp],{encoding:'utf8',input:'\uFEFF\uFEFF{"jsonrpc":"2.0","id":7,"method":"ping"}\n'}).stdout,/"id":7,"result"/,'a byte order mark must not break the first message');
   assert.equal(where('claude'),path.join(tmp,'claude only'));
   assert.equal(where('codex',['--project',path.join(tmp,'given')]),path.join(tmp,'given'));
   // Agents must have no tool that opts in, approves, switches a lead for the user or starts a process.

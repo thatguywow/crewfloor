@@ -111,7 +111,7 @@ if (require.main===module) {
   let result;
   if (op==='--office') {
     try {
-      const {dir,request}=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
+      const {dir,request}=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF+/,''));
       result=handle(dir,request);
     } catch { result={ok:false,message:'Could not read the memory request.'}; }
   } else if (op==='list' || op==='read') {

@@ -468,7 +468,7 @@ if (require.main===module) {
     else if (op==='--office') {
       // Set on every session Crewfloor starts. A launched agent must not approve or start more runs.
       need(!process.env.CREWFLOOR_RUN,'Only the dashboard can manage runs.');
-      const {dir,request}=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
+      const {dir,request}=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF+/,''));
       process.stdout.write(JSON.stringify({ok:true,...office(dir,request)}));
     } else need(false,'Run bridge.cjs connect, disconnect, setup codex or setup claude from the project folder.');
   } catch (error) {
