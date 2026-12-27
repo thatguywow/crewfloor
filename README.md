@@ -138,6 +138,34 @@ Select an agent and choose **Hand off**. Add the next step and check the suggest
 
 **Save for later** keeps the brief as a local task in **Review**. Reopen or remove it there. This is plain text in the local workflow file. Demo briefs stay in the tab. No transcript is automatically attached.
 
+## Local agent inbox
+
+For one Codex lead and one Claude Code lead working under the same Windows account in the same folder, the optional inbox lets them exchange short progress reports without copying chat messages. Each needs terminal access and Node 24. A Claude desktop session that can run Node can use this even when Crewfloor cannot find the separate Claude CLI.
+
+To authorize coordination, tell **both** agents once for the task:
+
+> Coordinate directly with the other lead for this task using the local Crewfloor inbox. Read AGENTS.md first. Check at the start, before touching shared files, and before finishing. Exchange only project findings, ownership and test results. Acknowledge what you read. Do not start new sessions or wait in a loop.
+
+In this checkout, these PowerShell examples use the **calling** role. In other folders, use the absolute path to the installed script at `%LOCALAPPDATA%\AgentOffice\peer.cjs` while keeping the project as the working directory.
+
+```powershell
+# Codex sends one update to Claude
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+'Hook fix ready for review. Please run the isolated fixture.' | node --no-warnings peer.cjs codex post
+
+# Claude checks and explicitly acknowledges the chosen ID
+node --no-warnings peer.cjs claude inbox
+node --no-warnings peer.cjs claude ack MESSAGE_ID
+
+# Codex checks delivery or cancels an outstanding update
+node --no-warnings peer.cjs codex sent
+node --no-warnings peer.cjs codex cancel OTHER_PENDING_ID
+```
+
+The same commands work in reverse. An inbox read returns the oldest eight pending messages. Acknowledgement records a deliberate action by the named role. It does not prove a model understood the update or completed the work. Neither role receives an automatic prompt or wakes up when idle. Messages cannot approve tools or run commands. Use separate worktrees when editing the same files concurrently.
+
+Inbox data is plain text in `~/.agent-office/peer.sqlite`, separate from saved project memory. Roles are self-declared labels. Any process with access to the profile could impersonate either role. Never share credentials, transcripts or private client data. Use one lead per role per folder. Each direction allows 20 pending messages of up to 1,200 characters. Pending messages expire after 24 hours. Acknowledging or cancelling clears their bodies. Expired bodies and metadata over seven days old are purged on the next successful write.
+
 ## Shared project memory
 
 Use **Projects → Memory → New note** to save a decision, checkpoint, verification result, blocker or short note. Give it a searchable title and a source label. A label records your attribution. Verify claims against current files and test results. Notes belong to the full Windows project folder. Another checkout, nested folder or worktree has separate notes.
@@ -186,6 +214,8 @@ The installer enables the Windows tray. For a temporary preview, add `-Tray` to 
 
 ## Approval behavior
 
+For Claude, a terminal approval can remain pending while another call to the same tool completes. Crewfloor matches tool IDs when available. When [PermissionRequest omits the ID](https://code.claude.com/docs/en/hooks#permissionrequest-input), it compares a SHA-256 fingerprint of the tool name and normalized input for the waiting indicator. No command text is stored in this marker. Identical inputs without IDs are indistinguishable after the request returns to the terminal. The approval queue uses distinct random IDs for decisions.
+
 The approval queue covers every room. **Next** cycles requests and **A** focuses Approve. Press Enter to confirm. Each decision belongs to one request ID. The hook waits up to 90 seconds while the tray or a live page is active. If both go away, the request returns to the original client. Review truncated changes there.
 
 **Session pass** is available on an active lead after it reports a v2.2 hook event. Choose one or more exact commands for this transcript and folder. The pass is cleared on a Stop or new prompt hook and expires after 15, 30 or 60 minutes even if the hook never fires. It affects future requests and can be revoked in the agent panel or under **Rules**. Project rules apply separately to all agents in the matched directory. A session pass never disables a broader project rule.
@@ -226,6 +256,8 @@ Edit markup in `index.html` and styling in `ui/styles.css`. Browser scripts in `
 node tests/office.test.cjs
 node tests/desktop.test.cjs
 node --no-warnings tests/memory.test.cjs
+node --no-warnings tests/peer.test.cjs
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/claude-interop.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/memory.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/launches.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/git-jobs.ps1

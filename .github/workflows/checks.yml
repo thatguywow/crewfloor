@@ -18,6 +18,11 @@ jobs:
           node --no-warnings tests/memory.test.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tests/memory.ps1
+      - name: Check local peer inbox
+        run: node --no-warnings tests/peer.test.cjs
+      - name: Check Claude connectivity with isolated fixtures
+        shell: powershell
+        run: ./tests/claude-interop.ps1
       - name: Check JavaScript and simulate foot traffic
         run: node tests/office.test.cjs
       - name: Check launch cancellation and Git preview workers

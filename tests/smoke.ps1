@@ -18,6 +18,17 @@ try {
   $officeCode = $officeCode.Replace('Join-Path $HOME ', 'Join-Path $testHome ').Replace('Join-Path $PSScriptRoot ', 'Join-Path $root ')
   . ([scriptblock]::Create($officeCode))
   $ErrorActionPreference = 'Stop'
+  # Emulate a socket that becomes readable precisely during the readiness check.
+  $probe=[pscustomobject]@{Available=0;Client=$null;Data=[IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes("GET /health HTTP/1.1`r`nHost: localhost`r`n`r`n"))}
+  $probe.Client=$probe
+  $probe | Add-Member ScriptMethod Poll {param($us,$mode) $this.Available=[int]$this.Data.Length; return $true}
+  $probe | Add-Member ScriptMethod GetStream {return $this.Data}
+  $arrival=@{client=$probe;buffer=[IO.MemoryStream]::new()}
+  try {
+    $request=Read-OfficeClient $arrival
+    if (!$request) { $request=Read-OfficeClient $arrival }
+    if ($request.path -ne '/health') { throw 'Dropped a request arriving during socket polling' }
+  } finally { $probe.Data.Dispose();$arrival.buffer.Dispose() }
   $codex = Join-Path $testHome 'codex'
   $claude = Join-Path $testHome 'claude'
   $null = New-Item "$codex\sessions","$claude\projects" -ItemType Directory
@@ -45,6 +56,13 @@ try {
   $two = $agents | Where-Object source -eq 'claude'
   Assert-Office ($agents.Count -eq 2 -and $one.inTok -eq 100 -and $one.cacheTok -eq 200 -and $one.tokens -eq 30 -and $one.sessionTokens -eq 340 -and $one.edits.Count -eq 1) "Codex parse failed $(ConvertTo-Json $agents -Depth 5)"
   Assert-Office ($two.tokens -eq 100 -and $two.writeTok -eq 30) 'Claude usage failed'
+  # Other tools can still append to a Claude transcript while the terminal waits.
+  [IO.File]::WriteAllText("$state\second.wait","Bash")
+  [IO.File]::SetLastWriteTimeUtc("$state\second.wait",[DateTime]::UtcNow.AddMinutes(-2))
+  Assert-Office ((Get-Agents | Where-Object source -eq 'claude').kind -eq 'wait') 'Parallel transcript activity hid an unresolved Claude wait'
+  [IO.File]::SetLastWriteTimeUtc("$state\second.wait",[DateTime]::UtcNow.AddMinutes(-31))
+  Assert-Office ((Get-Agents | Where-Object source -eq 'claude').kind -ne 'wait') 'Abandoned Claude wait outlived its session horizon'
+  [IO.File]::Delete("$state\second.wait")
   # Age alone cannot prove completion. A live desktop turn takes priority over an old transcript.
   $oldTime=[DateTime]::UtcNow.AddMinutes(-6)
   [IO.File]::SetLastWriteTimeUtc($session,$oldTime)

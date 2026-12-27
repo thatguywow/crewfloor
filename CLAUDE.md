@@ -8,7 +8,8 @@ This is a Windows PowerShell 5.1 application with a plain JavaScript dashboard. 
 
 - Start with `git status --short --branch`, `git log -3 --oneline` and the relevant diff. Check again before editing. A shared folder exposes the same files and Git index to both agents. Each provider has its own conversation.
 - Confirm the task and files you will own in your response. Use a separate worktree for concurrent edits to the same files. In the shared checkout, leave other changes alone, avoid branch switches, and stage only your files if the user requests a commit.
-- Codex is working on project memory, its PowerShell bridge, the browser UI and release integration. For the Claude connectivity pass, start with a new `tests/claude-interop.ps1`. Coordinate before modifying common files such as `office.ps1`, `hook.ps1` or the checks workflow. Check the latest handoff in case ownership has changed.
+- The Claude interop suite now exists in `tests/claude-interop.ps1`. Reuse it for connectivity checks. Codex maintains the dashboard, hook handlers and CI. Coordinate before editing shared files. Report the client version, hook evidence and CLI discovery separately.
+- For a user-authorized direct coordination task, follow **Local peer coordination** in `AGENTS.md` with the `claude` role. Start with `node --no-warnings peer.cjs claude inbox`. No messages are delivered automatically.
 - Keep local review notes, prompts, real transcripts, settings, databases and pairing links out of Git and test output. Do not copy real data into fixtures.
 
 ## First assignment when asked to work on connectivity

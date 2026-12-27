@@ -8,7 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
-$version = '2.8.0-rc.2'
+$version = '2.8.0-rc.3'
 $startedAt = [DateTime]::UtcNow
 $url = "http://127.0.0.1:$Port/"
 $page = Join-Path $PSScriptRoot 'index.html'
@@ -503,7 +503,10 @@ function Get-Agents {
       $hookTime=[IO.File]::GetLastWriteTimeUtc("$mark.hooked")
       if ($hookTime -gt $seen) { $seen=$hookTime }
       $age=[Math]::Max(0,($nowUtc-$seen).TotalSeconds)
-      $asking = (Test-Path "$mark.wait") -and ([IO.File]::GetLastWriteTimeUtc("$mark.wait") -ge $mtime.AddSeconds(-5))
+      # Parallel Claude activity advances the transcript even while the CLI is waiting.
+      # Keep the existing session horizon as a fallback for missing terminal events.
+      $waitSince = if ($src[0] -eq 'claude') { $cutoff } else { $mtime.AddSeconds(-5) }
+      $asking = [IO.File]::GetLastWriteTimeUtc("$mark.wait") -ge $waitSince
       if ($age -gt 1800 -and !$pending.ContainsKey($f.BaseName)) {
         $cache.Remove($f.FullName)
         continue
@@ -912,11 +915,11 @@ function Act($q) {
 # which preconnected or has only supplied part of a request.
 function Read-OfficeClient($pending) {
   $client=$pending.client
+  # Poll signals either data or EOF. Check the byte count afterwards so
+  # arriving data cannot be mistaken for a closed connection.
+  if (!$client.Client.Poll(0,[Net.Sockets.SelectMode]::SelectRead)) { return }
   $available=$client.Available
-  if (!$available) {
-    if ($client.Client.Poll(0,[Net.Sockets.SelectMode]::SelectRead)) { throw 'Closed' }
-    return
-  }
+  if (!$available) { throw 'Closed' }
   $count=[Math]::Min(65536,$available)
   $chunk=New-Object byte[] $count
   $read=$client.GetStream().Read($chunk,0,$count)

@@ -21,6 +21,33 @@ $isCodex = ([IO.Path]::GetFileName($j.transcript_path) -like 'rollout-*')
 $childEvent = !$isCodex -and ![string]::IsNullOrWhiteSpace([string]$j.agent_id)
 if ($childEvent -and $e -notin 'PermissionRequest','PreToolUse') { exit 0 }
 
+# Status correlation only. Approval answers always use the distinct random request ID.
+function ConvertTo-WaitJson($value) {
+  if ($null -eq $value) { return 'null' }
+  if ($value -is [array]) {
+    $items=foreach ($item in $value) { ConvertTo-WaitJson $item }
+    return '['+($items -join ',')+']'
+  }
+  if ($value -is [pscustomobject]) {
+    [string[]]$names=@($value.PSObject.Properties | ForEach-Object { $_.Name })
+    [array]::Sort($names,[StringComparer]::Ordinal)
+    $pairs=foreach ($name in $names) {
+      (ConvertTo-Json -InputObject $name -Compress)+':'+(ConvertTo-WaitJson $value.$name)
+    }
+    return '{'+($pairs -join ',')+'}'
+  }
+  return ConvertTo-Json -InputObject $value -Compress
+}
+
+function Get-WaitFingerprint($eventData) {
+  # Claude's PermissionRequest can lack the tool_use_id that appears later.
+  # Sort object keys, retain array order, and keep the original input off disk.
+  $json=(ConvertTo-WaitJson $eventData.tool_name)+':'+(ConvertTo-WaitJson $eventData.tool_input)
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { return 'sha256:'+([BitConverter]::ToString($sha.ComputeHash($utf8NoBom.GetBytes($json)))).Replace('-','') }
+  finally { $sha.Dispose() }
+}
+
 function Say($o) {
   $b = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $o -Depth 6 -Compress))
   $s = [Console]::OpenStandardOutput()
@@ -118,16 +145,18 @@ if ($e -eq 'PermissionRequest') {
     exit 0
   }
 
+  $requestId = [guid]::NewGuid().ToString('N')
   if (!$childEvent) {
     # Keep line one compatible with earlier dashboards. Never persist command text here.
     $waitLabel=($toolName -replace '[\r\n]','')
     if ($j.tool_use_id -cmatch '^[a-zA-Z0-9_-]{1,128}$') { $waitLabel+="`n$($j.tool_use_id)" }
+    elseif (!$isCodex) { $waitLabel+="`n$(Get-WaitFingerprint $j)" }
+    if (!$isCodex) { $waitLabel+="`n$requestId" }
     [IO.File]::WriteAllText("$k.wait", $waitLabel, $utf8NoBom)
   }
   $beat = Join-Path $dir 'office-open'
   # Only hold the request while the office page is open, for up to 90 seconds.
   if ((Test-Path $beat) -and ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($beat)).TotalSeconds -lt 10) {
-    $requestId = [guid]::NewGuid().ToString('N')
     $askFile = "$k.$requestId.ask"
     $answerFile = "$k.$requestId.answer"
     $askObj = @{
@@ -165,7 +194,9 @@ if ($e -eq 'PermissionRequest') {
         if ($parsed.message) { $reason = "$($parsed.message)" }
       } catch { $behavior = $null }
       if ($behavior -eq 'allow' -or $behavior -eq 'deny') {
-        if (!$childEvent) { Remove-Item -LiteralPath "$k.wait" -Force }
+        if (!$childEvent -and ($isCodex -or [IO.File]::ReadAllText("$k.wait") -ceq $waitLabel)) {
+          Remove-Item -LiteralPath "$k.wait" -Force
+        }
         $d = @{ behavior = $behavior }
         if ($behavior -eq 'deny') { $d.message = $reason }
         Say @{ hookSpecificOutput = @{ hookEventName = $e; decision = $d } }
@@ -180,8 +211,9 @@ if (!$childEvent -and (Test-Path -LiteralPath "$k.wait")) {
   $waiting=[IO.File]::ReadAllLines("$k.wait")
   $resolved=$isCodex -or $e -in 'Stop','Interrupt','UserPromptSubmit'
   if (!$resolved -and $e -like 'PostToolUse*') {
-    $resolved=if ($waiting.Length -gt 1 -and $j.tool_use_id) { $waiting[1] -ceq $j.tool_use_id }
-              else { $waiting[0] -ceq $j.tool_name }
+    if ($waiting.Length -eq 1) { $resolved=$waiting[0] -ceq $j.tool_name } # Pre-upgrade marker
+    elseif ($waiting[1] -clike 'sha256:*') { $resolved=$waiting[1] -ceq (Get-WaitFingerprint $j) }
+    else { $resolved=$waiting[1] -and $waiting[1] -ceq $j.tool_use_id }
   }
   if ($resolved) { Remove-Item -LiteralPath "$k.wait" -Force }
 }
