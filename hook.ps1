@@ -1,7 +1,7 @@
 # Runs on Claude Code and Codex hook events and carries your orders from Crewfloor.
 param([ValidatePattern('^[0-9a-f]{32}$')][string]$Probe)
 $ErrorActionPreference = 'SilentlyContinue'
-$rawIn = (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd()
+$rawIn = (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd().TrimStart([char]0xFEFF)
 if (-not $rawIn) { exit 0 }
 $j = $rawIn | ConvertFrom-Json
 if (-not $j -or -not $j.transcript_path) { exit 0 }
