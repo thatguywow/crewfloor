@@ -1,7 +1,7 @@
-# Runs on Claude Code and Codex hook events and carries your orders from Agent Office.
+# Runs on Claude Code and Codex hook events and carries your orders from Crewfloor.
 param([ValidatePattern('^[0-9a-f]{32}$')][string]$Probe)
 $ErrorActionPreference = 'SilentlyContinue'
-$rawIn = (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd()
+$rawIn = (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd().TrimStart([char]0xFEFF)
 if (-not $rawIn) { exit 0 }
 $j = $rawIn | ConvertFrom-Json
 if (-not $j -or -not $j.transcript_path) { exit 0 }
@@ -21,6 +21,33 @@ $isCodex = ([IO.Path]::GetFileName($j.transcript_path) -like 'rollout-*')
 $childEvent = !$isCodex -and ![string]::IsNullOrWhiteSpace([string]$j.agent_id)
 if ($childEvent -and $e -notin 'PermissionRequest','PreToolUse') { exit 0 }
 
+# Status correlation only. Approval answers always use the distinct random request ID.
+function ConvertTo-WaitJson($value) {
+  if ($null -eq $value) { return 'null' }
+  if ($value -is [array]) {
+    $items=foreach ($item in $value) { ConvertTo-WaitJson $item }
+    return '['+($items -join ',')+']'
+  }
+  if ($value -is [pscustomobject]) {
+    [string[]]$names=@($value.PSObject.Properties | ForEach-Object { $_.Name })
+    [array]::Sort($names,[StringComparer]::Ordinal)
+    $pairs=foreach ($name in $names) {
+      (ConvertTo-Json -InputObject $name -Compress)+':'+(ConvertTo-WaitJson $value.$name)
+    }
+    return '{'+($pairs -join ',')+'}'
+  }
+  return ConvertTo-Json -InputObject $value -Compress
+}
+
+function Get-WaitFingerprint($eventData) {
+  # Claude's PermissionRequest can lack the tool_use_id that appears later.
+  # Sort object keys, retain array order, and keep the original input off disk.
+  $json=(ConvertTo-WaitJson $eventData.tool_name)+':'+(ConvertTo-WaitJson $eventData.tool_input)
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { return 'sha256:'+([BitConverter]::ToString($sha.ComputeHash($utf8NoBom.GetBytes($json)))).Replace('-','') }
+  finally { $sha.Dispose() }
+}
+
 function Say($o) {
   $b = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $o -Depth 6 -Compress))
   $s = [Console]::OpenStandardOutput()
@@ -37,14 +64,21 @@ function Take($f) {
 }
 
 # Atomically claim this batch. New messages go into a new queue file.
-function Receive-OfficeMessage {
+function Receive-OfficeMessage([switch]$Notice) {
+  if ($Notice -and $Probe) { return }
   if ($Probe) { return Take "$k.msg" }
-  if (!(Test-Path -LiteralPath "$k.msg")) { return }
+  $path=if ($Notice) { "$k.notice" } else { "$k.msg" }
+  if (![IO.File]::Exists($path)) { return }
   $message=$null
   $batch="$k.$([guid]::NewGuid().ToString('N')).reading"
-  try { [IO.File]::Move("$k.msg",$batch) } catch { return }
+  try { [IO.File]::Move($path,$batch) } catch { return }
   try {
     $sent=[IO.File]::GetLastWriteTimeUtc($batch)
+    if ($Notice) {
+      # Automatic hints have no user delivery receipt and never extend a turn.
+      if ($sent -gt [DateTime]::UtcNow.AddMinutes(-5)) { return [IO.File]::ReadAllText($batch,[Text.Encoding]::UTF8).Trim() }
+      return
+    }
     $outcome='Expired'
     if ($sent -gt [DateTime]::UtcNow.AddMinutes(-30)) {
       $message=[IO.File]::ReadAllText($batch,[Text.Encoding]::UTF8).Trim()
@@ -118,11 +152,18 @@ if ($e -eq 'PermissionRequest') {
     exit 0
   }
 
-  if (!$childEvent) { [IO.File]::WriteAllText("$k.wait", $toolName, $utf8NoBom) }
+  $requestId = [guid]::NewGuid().ToString('N')
+  if (!$childEvent) {
+    # Keep line one compatible with earlier dashboards. Never persist command text here.
+    $waitLabel=($toolName -replace '[\r\n]','')
+    if ($j.tool_use_id -cmatch '^[a-zA-Z0-9_-]{1,128}$') { $waitLabel+="`n$($j.tool_use_id)" }
+    elseif (!$isCodex) { $waitLabel+="`n$(Get-WaitFingerprint $j)" }
+    if (!$isCodex) { $waitLabel+="`n$requestId" }
+    [IO.File]::WriteAllText("$k.wait", $waitLabel, $utf8NoBom)
+  }
   $beat = Join-Path $dir 'office-open'
   # Only hold the request while the office page is open, for up to 90 seconds.
   if ((Test-Path $beat) -and ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($beat)).TotalSeconds -lt 10) {
-    $requestId = [guid]::NewGuid().ToString('N')
     $askFile = "$k.$requestId.ask"
     $answerFile = "$k.$requestId.answer"
     $askObj = @{
@@ -153,14 +194,16 @@ if ($e -eq 'PermissionRequest') {
     Remove-Item -LiteralPath $askFile -Force
     if ($ansRaw) {
       $behavior = $null
-      $reason = 'Denied from Agent Office'
+      $reason = 'Denied from Crewfloor'
       try {
         $parsed = $ansRaw | ConvertFrom-Json -ErrorAction Stop
         $behavior = "$($parsed.behavior)"
         if ($parsed.message) { $reason = "$($parsed.message)" }
       } catch { $behavior = $null }
       if ($behavior -eq 'allow' -or $behavior -eq 'deny') {
-        if (!$childEvent) { Remove-Item -LiteralPath "$k.wait" -Force }
+        if (!$childEvent -and ($isCodex -or [IO.File]::ReadAllText("$k.wait") -ceq $waitLabel)) {
+          Remove-Item -LiteralPath "$k.wait" -Force
+        }
         $d = @{ behavior = $behavior }
         if ($behavior -eq 'deny') { $d.message = $reason }
         Say @{ hookSpecificOutput = @{ hookEventName = $e; decision = $d } }
@@ -170,19 +213,32 @@ if ($e -eq 'PermissionRequest') {
   exit 0
 }
 
-if (!$childEvent) { Remove-Item -LiteralPath "$k.wait" -Force }
+if (!$childEvent -and (Test-Path -LiteralPath "$k.wait")) {
+  # A different tool can finish while the CLI still awaits a decision.
+  $waiting=[IO.File]::ReadAllLines("$k.wait")
+  $resolved=$isCodex -or $e -in 'Stop','Interrupt','UserPromptSubmit'
+  if (!$resolved -and $e -like 'PostToolUse*') {
+    if ($waiting.Length -eq 1) { $resolved=$waiting[0] -ceq $j.tool_name } # Pre-upgrade marker
+    elseif ($waiting[1] -clike 'sha256:*') { $resolved=$waiting[1] -ceq (Get-WaitFingerprint $j) }
+    else { $resolved=$waiting[1] -and $waiting[1] -ceq $j.tool_use_id }
+  }
+  if ($resolved) { Remove-Item -LiteralPath "$k.wait" -Force }
+}
 
 if ($e -eq 'UserPromptSubmit') {
   Remove-Item "$k.fire" -Force
 } elseif ($e -eq 'PreToolUse' -and (Test-Path "$k.fire")) {
-  $why = 'The user dismissed this agent from Agent Office. Stop now and do not call more tools.'
+  $why = 'The user dismissed this agent from Crewfloor. Stop now and do not call more tools.'
   if ($isCodex) {
     Say @{ hookSpecificOutput = @{ hookEventName = $e; permissionDecision = 'deny'; permissionDecisionReason = $why } }
   } else {
     Say @{ continue = $false; stopReason = $why
       hookSpecificOutput = @{ hookEventName = $e; permissionDecision = 'deny'; permissionDecisionReason = $why } }
   }
+} elseif ($e -eq 'Interrupt') {
+  [IO.File]::Delete("$k.notice")
 } elseif ($e -eq 'Stop') {
+  [IO.File]::Delete("$k.notice")
   $m = $null
   if (Test-Path "$k.fire") {
     Remove-Item "$k.fire", "$k.msg" -Force
@@ -190,14 +246,21 @@ if ($e -eq 'UserPromptSubmit') {
     $m = Receive-OfficeMessage
   }
   if ($m) {
+    # Returning a queued message asks the provider to continue the turn.
+    [IO.File]::WriteAllText("$k.event", 'Stop:continue', $utf8NoBom)
     Say @{ decision = 'block'; reason = $m }
   } else {
     Say @{}
   }
 } elseif ($e -like 'PostToolUse*') {
   $m = Receive-OfficeMessage
-  if ($m) {
-    Say @{ hookSpecificOutput = @{ hookEventName = $e; additionalContext = "The user sent this from their Agent Office dashboard: $m" } }
+  $notice = Receive-OfficeMessage -Notice
+  if ($m -or $notice) {
+    $context=@(
+      if ($notice) { $notice }
+      if ($m) { "The user sent this from their Crewfloor dashboard: $m" }
+    ) -join "`n`n"
+    Say @{ hookSpecificOutput = @{ hookEventName = $e; additionalContext = $context } }
   }
 }
 exit 0

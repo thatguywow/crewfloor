@@ -12,8 +12,39 @@ jobs:
           node-version: '24'
       - name: Check the local turn adapter
         run: node tests/desktop.test.cjs
+      - name: Check private project memory and the PowerShell bridge
+        shell: powershell
+        run: |
+          node --no-warnings tests/memory.test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/memory.ps1
+      - name: Check local peer inbox
+        run: node --no-warnings tests/peer.test.cjs
+      - name: Check the agent bridge with stand-in providers
+        shell: powershell
+        run: |
+          node --no-warnings tests/bridge.test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/bridge.ps1
+      - name: Check first setup from an empty profile
+        shell: powershell
+        run: |
+          node tests/setup.test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/setup.ps1
+      - name: Check agent status and listening detection
+        shell: powershell
+        run: ./tests/status.ps1
+      - name: Check Claude connectivity with isolated fixtures
+        shell: powershell
+        run: ./tests/claude-interop.ps1
       - name: Check JavaScript and simulate foot traffic
         run: node tests/office.test.cjs
+      - name: Check launch cancellation and Git preview workers
+        shell: powershell
+        run: |
+          ./tests/launches.ps1
+          ./tests/git-jobs.ps1
       - name: Check change detection and targeted workers
         shell: powershell
         run: ./tests/verification.ps1

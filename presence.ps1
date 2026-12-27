@@ -82,15 +82,60 @@ function Set-TurnStatus($a,$live,$mtime) {
   }
 }
 
+# Claude Code writes the job title of each helper beside its transcript. It says far more than an ID.
+$helperTitles=@{}
+function Get-HelperTitle($a) {
+  if (!$a.sub -or $a.source -ne 'claude' -or $a.id -notlike '*.jsonl') { return '' }
+  if ($helperTitles.ContainsKey($a.id)) { return $helperTitles[$a.id] }
+  $file=[IO.FileInfo]::new(($a.id -replace '\.jsonl$','.meta.json'))
+  # It can appear just after the transcript, so look again while it is missing.
+  if (!$file.Exists -or !$file.Length -or $file.Length -gt 65536) { return '' }
+  try { $title=([IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json -ErrorAction Stop).description } catch { return '' }
+  if ($title -isnot [string] -or !$title.Trim()) { return '' }
+  return ($helperTitles[$a.id]=Short $title 60)
+}
+
+# People who shaped computing and science, and first names from around the world. Short ones stay readable on the floor.
+$crewNames=@'
+Ada Alan Grace Linus Hedy Dennis Radia Ken Barbara Guido Margaret Tim Donald Edsger Frances Leslie Katherine Annie Joan Karen Evelyn Shafi Lynn Adele Anita Dorothy
+Jean Betty Kay Marlyn Sophie Elsie Ivan Vint Larry Bjarne Niklaus Tony Brian Rasmus Yukihiro Anders James Brendan Butler Douglas Seymour Marvin Konrad Blaise Emmy Sofia
+Rosalind Vera Carl Nikola Mary Chien Lise Srinivasa Maryam Johannes Galileo Hypatia Aryabhata Omar Fatima Zhang Hua Shen Tycho Kepler Isaac Leonhard Pierre Emilie Maria Caroline
+Henrietta Cecilia Jocelyn Subra Chandra Satyendra Homi Asima Kamala Janaki Wangari Mae Sally Valentina Yuri Neil Buzz Eileen Peggy Kalpana Sunita Roberta Chris Jerrie Stephanie Nancy
+Mildred Donna Andrea Jennifer Emmanuelle Youyou Rita Gertrude Christiane Ruth Esther Jane Dian Rachel Sylvia Jacques Alfred Charles Gregor Louis Marie Irene Antoine Dmitri Linnea Ingrid
+Astrid Freya Signe Runa Leif Bjorn Soren Niels Hans Ole Tove Selma Alva Greta Elin Maja Akira Hana Kenji Yuki Ren Sora Haruki Naoko Emi Kaito
+Mika Jin Mei Lian Bao Linh Thuy Minh Anh Arjun Priya Ravi Meera Kiran Anika Tariq Leila Yasmin Samir Nadia Zara Amir Farah Idris Amara Kofi
+Ama Zola Thabo Nia Imani Chinua Ngozi Tunde Folami Sade Diego Lucia Mateo Camila Paloma Rafael Ines Joaquin Marisol Thiago Bruna Iara Caio Tomas Elena Nikos
+Ariadne Leonidas Calliope Dario Bianca Enzo Fiorella Milo Otto Clara Felix Anselm Odile Remy Colette Basile Margot Piotr Zofia Halina Milan Zdenka Mila Boris Olga Pavel
+Anya Lev Tamar Noam Shira Eitan
+'@ -split '\s+'
+
+# The same session keeps its name across restarts, and two people on the floor never share one.
+function Get-CrewName($base) {
+  if ($meta.crew[$base]) { return $meta.crew[$base] }
+  $here=@($cache.Keys | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+  $taken=@($meta.crew.Keys | Where-Object { $here -contains $_ } | ForEach-Object { $meta.crew[$_] })+@($meta.names.Values)
+  $start=0
+  foreach ($c in $base.ToCharArray()) { $start=($start*31+[int]$c) % 65521 }
+  $name=''
+  for ($round=1;!$name;$round++) {
+    for ($i=0;$i -lt $crewNames.Count;$i++) {
+      $try=$crewNames[($start+$i) % $crewNames.Count]+$(if ($round -gt 1) { " $round" })
+      if ($taken -notcontains $try) { $name=$try; break }
+    }
+  }
+  if ($meta.crew.Count -ge 300) { foreach ($old in @($meta.crew.Keys)) { if ($here -notcontains $old) { $meta.crew.Remove($old) } } }
+  $meta.crew[$base]=$name
+  Save-Meta
+  return $name
+}
+
+# A name says who it is. The title says what the chat or helper is about.
 function Set-OfficeName($a) {
   $base=$a.sessionKey
-  if ($meta.names.ContainsKey($base)) { $a.customName=$meta.names[$base] }
-  elseif ($a.providerName) { $a.customName=$a.providerName }
-  else {
-    $suffix=$base.Substring([Math]::Max(0,$base.Length-6))
-    $prefix=if ($a.providerRole) { $a.providerRole } elseif ($a.source -eq 'codex') { 'Codex' } else { 'Claude' }
-    $a.customName="$prefix $suffix"
-  }
+  # Providers can give a helper a real nickname. For a lead, the same field holds the chat title.
+  $nickname=if ($a.sub -and $a.providerName -match '^\S{1,20}$') { $a.providerName } else { '' }
+  $a.title=if ($a.providerName -and !$nickname) { $a.providerName } else { Get-HelperTitle $a }
+  $a.customName=if ($meta.names.ContainsKey($base)) { $meta.names[$base] } elseif ($nickname) { $nickname } else { Get-CrewName $base }
   $script:resolvedNames[$base]=$a.customName
 }
 function Get-OfficeName($base) {

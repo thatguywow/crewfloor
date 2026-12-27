@@ -18,6 +18,17 @@ try {
   $officeCode = $officeCode.Replace('Join-Path $HOME ', 'Join-Path $testHome ').Replace('Join-Path $PSScriptRoot ', 'Join-Path $root ')
   . ([scriptblock]::Create($officeCode))
   $ErrorActionPreference = 'Stop'
+  # Emulate a socket that becomes readable precisely during the readiness check.
+  $probe=[pscustomobject]@{Available=0;Client=$null;Data=[IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes("GET /health HTTP/1.1`r`nHost: localhost`r`n`r`n"))}
+  $probe.Client=$probe
+  $probe | Add-Member ScriptMethod Poll {param($us,$mode) $this.Available=[int]$this.Data.Length; return $true}
+  $probe | Add-Member ScriptMethod GetStream {return $this.Data}
+  $arrival=@{client=$probe;buffer=[IO.MemoryStream]::new()}
+  try {
+    $request=Read-OfficeClient $arrival
+    if (!$request) { $request=Read-OfficeClient $arrival }
+    if ($request.path -ne '/health') { throw 'Dropped a request arriving during socket polling' }
+  } finally { $probe.Data.Dispose();$arrival.buffer.Dispose() }
   $codex = Join-Path $testHome 'codex'
   $claude = Join-Path $testHome 'claude'
   $null = New-Item "$codex\sessions","$claude\projects" -ItemType Directory
@@ -45,6 +56,13 @@ try {
   $two = $agents | Where-Object source -eq 'claude'
   Assert-Office ($agents.Count -eq 2 -and $one.inTok -eq 100 -and $one.cacheTok -eq 200 -and $one.tokens -eq 30 -and $one.sessionTokens -eq 340 -and $one.edits.Count -eq 1) "Codex parse failed $(ConvertTo-Json $agents -Depth 5)"
   Assert-Office ($two.tokens -eq 100 -and $two.writeTok -eq 30) 'Claude usage failed'
+  # Other tools can still append to a Claude transcript while the terminal waits.
+  [IO.File]::WriteAllText("$state\second.wait","Bash")
+  [IO.File]::SetLastWriteTimeUtc("$state\second.wait",[DateTime]::UtcNow.AddMinutes(-2))
+  Assert-Office ((Get-Agents | Where-Object source -eq 'claude').kind -eq 'wait') 'Parallel transcript activity hid an unresolved Claude wait'
+  [IO.File]::SetLastWriteTimeUtc("$state\second.wait",[DateTime]::UtcNow.AddMinutes(-31))
+  Assert-Office ((Get-Agents | Where-Object source -eq 'claude').kind -ne 'wait') 'Abandoned Claude wait outlived its session horizon'
+  [IO.File]::Delete("$state\second.wait")
   # Age alone cannot prove completion. A live desktop turn takes priority over an old transcript.
   $oldTime=[DateTime]::UtcNow.AddMinutes(-6)
   [IO.File]::SetLastWriteTimeUtc($session,$oldTime)
@@ -54,7 +72,7 @@ try {
   $script:nextDesktopCheck=[DateTime]::UtcNow.AddMinutes(2)
   $script:desktopRows['rollout-test.jsonl']=@{providerName='Rook';status='inProgress';item='commandExecution';edits=@('src/owned.js','src/OWNED.js');at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();started=0}
   $busy=Get-Agents | Where-Object source -eq 'codex'
-  Assert-Office ($busy.kind -eq 'run' -and $busy.customName -eq 'Rook') 'Desktop activity or identity lost'
+  Assert-Office ($busy.kind -eq 'run' -and $busy.title -eq 'Rook' -and $crewNames -contains $busy.customName) 'Desktop activity or identity lost'
   Assert-Office ($busy.edits.Count -eq 2 -and $busy.edits[0] -eq (Join-Path $repo 'src\owned.js')) 'Desktop edit metadata missing or duplicated'
   $script:desktopRows['rollout-test.jsonl'].status='completed'
   Assert-Office ((Get-Agents | Where-Object source -eq 'codex').kind -eq 'done') 'Completion not detected'
@@ -274,6 +292,11 @@ try {
   Assert-Office (Act @{action='workflow';op='clear'}).ok 'Timeline clear failed'
   Assert-Office (!(Read-Workflow).events.Count -and (Read-Workflow).tasks.Count -eq 1) 'Clear touched task data'
   Write-Host 'Passed persisted queue, dependency checks, automatic runs and project history.'
+  $brief=Act @{action='workflow';op='add';role='General';cwd=$repo;text='Handoff fixture';handoff=$true}
+  $savedBrief=(Read-Workflow).tasks | Where-Object { $_.id -eq $brief.id }
+  Assert-Office ($brief.ok -and $savedBrief.handoff -and $savedBrief.text -eq 'Handoff fixture') 'Handoff missing after reload'
+  Assert-Office (Act @{action='workflow';op='remove';id=$brief.id}).ok 'Handoff deletion failed'
+  Assert-Office ($brief.id -notin (Read-Workflow).tasks.id) 'Deleted handoff still present'
   # Substitute a local, non-networked CLI fixture for both providers.
   $fakeCli = Join-Path $testHome 'test provider.ps1'
   [IO.File]::WriteAllText($fakeCli,@'
@@ -288,6 +311,21 @@ else { exit 7 }
 if ($body -match 'ONLY_IN_INFORMED') { 'includes history' }
 '@)
   function Find-Cli($name) { return $fakeCli }
+  # Check the browser command contract with a temporary repository. The
+  # preview path comes from the session, even if a different path is sent.
+  $cache['diff-fixture']=@{data=@{cwd=$repo;project='fixture';branch='test'}}
+  try {
+    $preview=Act @{action='gitDiff';id='diff-fixture';cwd='no-such-folder'}
+    Assert-Office ($preview.pending -and $preview.key) 'Preview did not start in background'
+    for ($wait=0;$wait -lt 120 -and $preview.pending;$wait++) {
+      Start-Sleep -Milliseconds 100
+      $preview=Act @{action='diffResult';key=$preview.key}
+    }
+    Assert-Office ($preview.ok -and $preview.cwd -eq $repo -and $preview.diff -match '## Staged') "Unexpected preview: $($preview.message)"
+  } finally { Close-OfficeDiffs; $cache.Remove('diff-fixture') }
+  $invalid=Act @{action='hire';source='codex';cwd=$repo;text='fixture';timeoutMinutes=-1;worktree=$true}
+  Assert-Office ($invalid -like 'Choose a whole number*') 'Invalid timer reached worktree creation'
+  Assert-Office (!(Act @{action='cancelLaunch';key='invalid'}).ok) 'Accepted an unknown launch'
   $cache[$session].current.task='ONLY_IN_INFORMED'
   foreach ($src in 'codex','claude') {
     foreach ($mode in 'fresh','informed') {
@@ -295,7 +333,8 @@ if ($body -match 'ONLY_IN_INFORMED') { 'includes history' }
       Assert-Office $reply.ok "Review failed to launch: $($reply.message)"
       Assert-Office ($launches[0].process.WaitForExit(8000)) 'CLI fixture timed out'
       if ($launches[0].process.ExitCode) { Write-Host ([IO.File]::ReadAllText($launches[0].path+'.err')) }
-      Update-Launches $agents
+      # On a busy PC the console helper can outlive the CLI for a moment. The server simply looks again.
+      for ($i=0;$i -lt 40 -and !$launches[0].closed;$i++) { Update-Launches $agents; if (!$launches[0].closed) { Start-Sleep -Milliseconds 250 } }
       $view=$launches[0].view
       Assert-Office ($view.status -eq 'Report ready' -and $view.report -match "$src fixture") "Missing $src report: $(ConvertTo-Json $view)"
       Assert-Office (($view.report -match 'includes history') -eq ($mode -eq 'informed')) 'Review context mismatch'
@@ -306,7 +345,8 @@ if ($body -match 'ONLY_IN_INFORMED') { 'includes history' }
   Update-Launches $agents
   $view=$launches[0].view
   Assert-Office ($view.status -eq 'Failed' -and $view.exitCode -eq 3 -and $view.hint -match 'sign-in' -and $view.hint -notmatch 'sample-private') 'Diagnostics redaction failed'
-  $reply=Act @{action='hire';source='codex';cwd=$repo;text='QUICK_FIXTURE';brief=$true}
+  $reply=Act @{action='hire';source='codex';cwd=$repo;text='QUICK_FIXTURE';brief=$true;timeoutMinutes=5}
+  Assert-Office ($launches[0].view.canCancel -and $launches[0].view.timeoutMinutes -eq 5 -and $launches[0].view.deadline) 'Hire timer was dropped'
   Assert-Office ($reply -like 'Launch requested*' -and $launches[0].view.brief) 'Quick hire failed'
   $null=$launches[0].process.WaitForExit(8000)
   Update-Launches @(@{source='codex';id='linked';sessionKey='rollout-12345678-1234-1234-1234-123456789abc'})

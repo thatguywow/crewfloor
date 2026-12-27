@@ -8,11 +8,12 @@ $idle=$null
 try {
   $fixture=Join-Path $box 'office.ps1'
   foreach ($pattern in '*.ps1','*.html','*.cjs') { Copy-Item "$root\$pattern" -Destination $box }
+  Copy-Item -LiteralPath "$root\ui" -Destination $box -Recurse
   $script=[IO.File]::ReadAllText($fixture).Replace('Join-Path $HOME ','Join-Path $PSScriptRoot ')
   $script=$script.Replace('$env:CODEX_HOME','($null)').Replace('$env:CLAUDE_CONFIG_DIR','($null)')
   $script=$script.Replace('$agents = @(Get-Agents)','if (Test-Path "$PSScriptRoot\fault") { throw "fixture sensitive detail" }; $agents = @(Get-Agents)')
   # No provider or editor actions should be reachable in the test server.
-  $script=$script.Replace('$res = Act $q','$res = @{ok=$false}')
+  $script=$script.Replace('$res = Act $q','$res = if ($q.action -ceq "memory") { Invoke-ProjectMemory $q } else { @{ok=$false} }')
   $script=$script.Replace("Start-Process (`$url+'#connect='+`$code)",'[IO.File]::WriteAllText((Join-Path $PSScriptRoot "paired.txt"),$code)')
   [IO.File]::WriteAllText($fixture,$script)
   $l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
@@ -29,6 +30,17 @@ try {
   $issues=0
   $html=(Invoke-WebRequest -UseBasicParsing "$base/").Content
   if ($html -match 'const TOKEN = ''[a-f0-9]{32}''') { $issues++;Write-Host 'FAIL secret returned in HTML' }
+  . (Join-Path $box 'ui-assets.ps1')
+  $refs = @([regex]::Matches($html,'(?:src|href)="(ui/[^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+  if (($refs -join ',') -cne ($officeAssets -join ',')) {throw 'UI asset manifest and page disagree'}
+  foreach ($asset in $refs) {
+    $reply=Invoke-WebRequest -UseBasicParsing "$base/$asset"
+    $mime=if ($asset.EndsWith('.css')) { 'text/css' } else { 'text/javascript' }
+    if ($reply.Headers['Content-Type'] -notlike "$mime*" -or $reply.Content -cne [IO.File]::ReadAllText((Join-Path $root $asset))) { throw "Bad asset: $asset" }
+  }
+  $code=200
+  try { $null=Invoke-RestMethod "$base/ui/office.ps1" } catch { $code=[int]$_.Exception.Response.StatusCode }
+  if ($code -ne 404) {throw 'Only manifest files should be served'}
   $code=200
   try { $null=Invoke-RestMethod "$base/unknown" } catch { $code=[int]$_.Exception.Response.StatusCode }
   if ($code -ne 404) { throw 'Unknown path should not return the control page' }
@@ -45,7 +57,25 @@ try {
   try { $null=Invoke-RestMethod "$base/connect" -Method Post -Headers $pair } catch { $code=[int]$_.Exception.Response.StatusCode }
   if ($code -ne 403) {throw 'Pairing should be one-time'}
   $headers=@{'X-Office-Token'=$ticket.token}
-  if (!(Invoke-RestMethod "$base/state" -Headers $headers).version) {throw 'Authenticated state missing'}
+  $snapshot=Invoke-RestMethod "$base/state" -Headers $headers
+  if (!$snapshot.version) {throw 'Authenticated state missing'}
+  foreach ($provider in 'claude','codex') {
+    $availability=$snapshot.cliStatus.$provider
+    if ($availability -notin 'found','desktop','missing' -or $snapshot.clis.$provider -ne ($availability -eq 'found') -or $snapshot.readiness.$provider.status -ne $availability) {
+      throw "Inconsistent CLI detection for $provider"
+    }
+  }
+  $request=@{action='memory';op='save';cwd=$box;kind='Note';source='user';days=7;title='Local note';body='hidden checkpoint fixture'} | ConvertTo-Json -Compress
+  $code=200
+  try { $null=Invoke-RestMethod "$base/cmd" -Method Post -Body $request } catch { $code=[int]$_.Exception.Response.StatusCode }
+  if ($code -ne 403 -or (Test-Path "$box\.agent-office\memory.sqlite")) { throw 'Anonymous memory access' }
+  $put=Invoke-RestMethod "$base/cmd" -Method Post -Headers $headers -Body $request
+  if (!$put.ok) { throw "Memory fixture save failed: $($put.message)" }
+  $read=@{action='memory';op='read';cwd=$box;id=$put.id} | ConvertTo-Json -Compress
+  $note=Invoke-RestMethod "$base/cmd" -Method Post -Headers $headers -Body $read
+  if ($note.note.body -ne 'hidden checkpoint fixture') {throw 'Authenticated note read failed'}
+  $pageState=(Invoke-WebRequest -UseBasicParsing "$base/state" -Headers $headers).Content
+  if ($pageState.Contains('hidden checkpoint fixture') -or $pageState.Contains($put.id)) {throw 'Memory leaked into polling'}
   $idle=New-Object Net.Sockets.TcpClient('127.0.0.1',$port)
   Start-Sleep -Milliseconds 150
   $timing=[Diagnostics.Stopwatch]::StartNew()

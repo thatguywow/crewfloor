@@ -1,4 +1,4 @@
-# Adds (or with -Remove, removes) the Agent Office hooks. Keeps your other hooks and makes a backup.
+# Adds (or with -Remove, removes) the Crewfloor hooks. Keeps your other hooks and makes a backup.
 param(
   [switch]$Remove,
   [switch]$DryRun

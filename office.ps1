@@ -1,16 +1,18 @@
-﻿# Agent Office v2: local mission control server for Claude Code and Codex agents.
+﻿# Crewfloor v2: local mission control server for Claude Code and Codex agents.
 # Listens on localhost only and sends nothing to any external server.
 param(
   [int]$Port = $(if ($env:AGENT_OFFICE_PORT) { [int]$env:AGENT_OFFICE_PORT } else { 8787 }),
   [switch]$NoBrowser,
+  [switch]$PrintLink,
   [switch]$Tray
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
-$version = '2.7.1'
+$version = '2.8.0'
 $startedAt = [DateTime]::UtcNow
 $url = "http://127.0.0.1:$Port/"
 $page = Join-Path $PSScriptRoot 'index.html'
+. (Join-Path $PSScriptRoot 'ui-assets.ps1')
 $claude = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $codex = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 $state = Join-Path $HOME '.agent-office'
@@ -49,6 +51,7 @@ function Load-Meta {
   $default = @{
     projects = @()
     names = @{}
+    crew = @{}
     desks = @{}
     hidden = @{}
   }
@@ -58,6 +61,7 @@ function Load-Meta {
     $res = @{
       projects = @()
       names = @{}
+      crew = @{}
       desks = @{}
       hidden = @{}
     }
@@ -70,6 +74,9 @@ function Load-Meta {
     }
     if ($raw.names) {
       foreach ($prop in $raw.names.PSObject.Properties) { $res.names[$prop.Name] = "$($prop.Value)" }
+    }
+    if ($raw.crew) {
+      foreach ($prop in $raw.crew.PSObject.Properties) { $res.crew[$prop.Name] = "$($prop.Value)" }
     }
     if ($raw.desks) {
       foreach ($prop in $raw.desks.PSObject.Properties) { $res.desks[$prop.Name] = [int]$prop.Value }
@@ -154,16 +161,24 @@ function Remember-Project($source, $cwd) {
   }
   if (-not $found) {
     $meta.projects += @{ source = $source; cwd = $cwd; lastSeen = $now }
-    # Keep at most 30 recent projects
-    if ($meta.projects.Count -gt 30) {
-      $meta.projects = @($meta.projects | Sort-Object { $_.lastSeen } -Descending | Select-Object -First 30)
+    # Keep at most 30 recent projects, plus every folder the user added
+    $seen = @($meta.projects | Where-Object { $_.source -ne 'user' })
+    if ($seen.Count -gt 30) {
+      $seen = @($seen | Sort-Object { $_.lastSeen } -Descending | Select-Object -First 30)
+      $meta.projects = @($meta.projects | Where-Object { $_.source -eq 'user' }) + $seen
     }
     Save-Meta
   }
 }
 
+function Test-DesktopCli($path) {
+  # A desktop session may put the private binary on its inherited PATH.
+  return $path -match '[\\/]Claude-Data[\\/].+[\\/]claude-code[\\/].+[\\/]claude\.exe$'
+}
+
 function Find-Cli($name) {
-  $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  $cmd = Get-Command $name -CommandType Application -All -ErrorAction SilentlyContinue |
+    Where-Object { $name -ne 'claude' -or !(Test-DesktopCli $_.Source) } | Select-Object -First 1
   if ($cmd -and $cmd.Source) { return $cmd.Source }
   $candidates = @(
     (Join-Path $env:APPDATA "npm\$name.cmd"),
@@ -176,9 +191,46 @@ function Find-Cli($name) {
     (Join-Path $env:APPDATA "npm\$name.ps1")
   )
   foreach ($c in $candidates) {
-    if ($c -and (Test-Path -LiteralPath $c)) { return $c }
+    if ($c -and [IO.File]::Exists($c)) { return $c }
+  }
+  foreach ($dir in Get-SavedPath) {
+    $dir = "$dir".Trim().Trim('"')
+    if ($dir -notmatch '^[A-Za-z]:[\\/]' -or $dir -match '["%]') { continue }
+    foreach ($ext in 'exe','cmd') {
+      try { $c = [IO.Path]::GetFullPath([IO.Path]::Combine($dir,"$name.$ext")) } catch { continue }
+      if ([IO.File]::Exists($c) -and !(Test-DesktopCli $c)) { return $c }
+    }
   }
   return $null
+}
+
+$desktopOnly = 'Claude Desktop detected. Crewfloor could not find the standalone Claude Code CLI. Check PATH or install the CLI and sign in to launch from Crewfloor.'
+function Get-CliStatus($name, $exe = (Find-Cli $name)) {
+  if ($exe) { return 'found' }
+  if ($name -eq 'claude' -and (Test-Path "$env:LOCALAPPDATA\Claude-Data\*\claude-code\*\*\claude.exe" -PathType Leaf)) { return 'desktop' }
+  return 'missing'
+}
+
+# Where the CLI was found matters after a restart: an inherited PATH entry can disappear
+# and a saved one may be newer than this process.
+function Get-CliOrigin($exe) {
+  if (!$exe) { return '' }
+  $dir = [IO.Path]::GetDirectoryName($exe).TrimEnd('\')
+  $saved = @(Get-SavedPath | ForEach-Object { "$_".Trim().Trim('"').TrimEnd('\') }) -contains $dir
+  $current = @("$env:PATH" -split ';' | ForEach-Object { $_.Trim().Trim('"').TrimEnd('\') }) -contains $dir
+  if ($current -and $saved) { return 'path' }
+  if ($current) { return 'inherited' }
+  if ($saved) { return 'saved' }
+  return 'folder'
+}
+
+function Get-CliReadiness($name) {
+  $exe = Find-Cli $name
+  $status = Get-CliStatus $name $exe
+  $seen = $signInSeen[$name]
+  $signIn = if ($seen) { $seen.state } else { 'unknown' }
+  $launch = if ($status -ne 'found') { 'unavailable' } elseif ($signIn -eq 'worked') { 'ready' } elseif ($signIn -eq 'rejected') { 'sign-in' } else { 'untested' }
+  return @{ status=$status; origin=(Get-CliOrigin $exe); signIn=$signIn; checked=$(if ($seen) { $seen.at } else { '' }); launch=$launch }
 }
 
 function Chunk($path, $max, $fromEnd) {
@@ -231,8 +283,33 @@ function Extract-File($x) {
   return $null
 }
 
+# Claude Code names the tool mcp__crewfloor__wait. How Codex records it is unconfirmed, so accept
+# the server in the name or the namespace, and a real call in an exec script.
+function Test-BridgeWait($name, $space, $x) {
+  if ("$space.$name" -match '(^|[\W_])crewfloor[\W_]+wait$') { return $true }
+  if ($name -cne 'exec' -or $x -isnot [string]) { return $false }
+  # Comments and quoted text, such as a search command, may only mention the call.
+  $script = [regex]::Replace($x, '//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`', ' ')
+  if ($script -cmatch '\btools\.mcp__crewfloor__wait\s*\(') { return $true }
+  # Codex can save a wait as a helper and load that, so the call has no name here. Only a script
+  # that names no tool itself counts, and the store then has to confirm it.
+  if ($script -cnotmatch '\btools\b' -and $script -cmatch '\bload\s*\(') { return 'hidden' }
+  return $false
+}
+
+# A call moved to the background gets a result at once, but the wait itself goes on.
+function Test-WaitGoesOn($line) {
+  return $line -match 'background|running with cell' -and !(Test-WaitAnswer $line)
+}
+function Test-WaitAnswer($line) { return $line -match '"arrived\\*"\s*:\s*(?:true|false)' }
+
+function Get-RowTicks($row) {
+  try { return [DateTimeOffset]::Parse("$($row.timestamp)", [Globalization.CultureInfo]::InvariantCulture).UtcTicks } catch { return [long]0 }
+}
+
 function Parse($f, $source, $tailBytes = 262144) {
-  $sub = [bool]($f.FullName -match 'subagents')
+  # A project slug may itself contain the word "subagents".
+  $sub = [bool]($f.FullName -match '[/\\]subagents[/\\][^/\\]+\.jsonl$')
   $parentId = ''
   if ($sub -and $f.FullName -match '([0-9a-f]{8}-[0-9a-f-]{27})[/\\]subagents[/\\]') {
     $parentId = $matches[1]
@@ -265,6 +342,16 @@ function Parse($f, $source, $tailBytes = 262144) {
     parentId = $parentId
     files = @()
     log = @()
+    reason = ''
+    apiError = $false
+    listening = $false
+    awaiting = $false
+    mayListen = $false
+    atWait = $false
+    hiddenWait = [long]0
+    waits = @{}
+    waitsOver = @()
+    waitsEnded = [long]0
   }
   $log = New-Object System.Collections.Generic.List[string]
   $files = New-Object System.Collections.Generic.List[string]
@@ -286,34 +373,69 @@ function Parse($f, $source, $tailBytes = 262144) {
     if ($header -match '"agent_role"\s*:\s*"([^"]+)"') { $a.providerRole=Short $matches[1] 50 }
   }
 
+  # A Claude name may occur only near the start of a long session.
+  if ($source -eq 'claude' -and $f.Length -gt $tailBytes) {
+    foreach ($line in ($head -split "\n")) {
+      if ($line -notmatch '"(agentName|customTitle)"') { continue }
+      try { $row=$line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+      if ($row.isSidechain -and !$a.sub) { continue }
+      if ($row.agentName) { $a.providerName=Short $row.agentName 128 }
+      if (!$a.sub -and $row.customTitle) { $a.providerName=Short $row.customTitle 128 }
+    }
+  }
+
   $errs = 0
+  $ended = 'finished'
+  $calls = @{} # Unanswered in this turn. The value says whether it is a bridge wait.
   $eventsSeen = 0
   foreach ($line in ((Chunk $f.FullName $tailBytes $true) -split "`n")) {
     if (-not $line -or $line.Length -lt 2) { continue }
     try { $j = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
-    $eventsSeen++
+    if ($source -eq 'claude' -and $j.isSidechain -and !$a.sub) { continue }
+    # The end of a background call arrives as a notification that names the original call.
+    if ($source -eq 'claude' -and $j.type -ne 'assistant' -and $line.Contains('task-notification')) {
+      foreach ($m in [regex]::Matches($line, '(?:<|\\u003c)task-notification(?:>|\\u003e).*?(?:<|\\u003c)/task-notification')) {
+        # The client names its own task, not the call. A session has one wait at a time, so this ends every earlier one.
+        # Use the moment it was queued. The later copies can come after a new wait has begun.
+        if ($j.type -eq 'queue-operation' -and $j.operation -eq 'enqueue' -and $m.Value -match 'MCP task \w+ \(crewfloor/wait\)') {
+          $ended = Get-RowTicks $j
+          foreach ($id in @($a.waits.Keys)) { if ($a.waits[$id] -le $ended) { $a.waits.Remove($id); $a.waitsOver += $id } }
+          if ($ended) { $a.waitsEnded = $ended }
+          continue
+        }
+        if ($m.Value -match 'status(?:>|\\u003e)(?:completed|failed|killed|stopped)' -and $m.Value -match 'tool-use-id(?:>|\\u003e)([\w-]+)') {
+          $a.waits.Remove($matches[1]); $a.waitsOver += $matches[1]
+        }
+      }
+    }
+    if ($source -ne 'claude' -or ($j.type -in 'user','assistant' -and !$j.isMeta)) { $eventsSeen++ }
     $tools = @()
     if ($j.gitBranch -and "$($j.gitBranch)" -ne '') { $a.branch = "$($j.gitBranch)" }
     if ($source -eq 'claude') {
       if ($j.agentName) { $a.providerName=Short $j.agentName 128 }
       if (!$a.sub -and $j.customTitle) { $a.providerName=Short $j.customTitle 128 }
-      if ($j.isSidechain -and -not $a.sub) { continue }
       $c = $j.message.content
       $u = $j.message.usage
-      if ($j.message.model) { $a.model = "$($j.message.model)" }
-      if ($u) {
+      $synthetic=$j.message.model -eq '<synthetic>'
+      if (!$synthetic -and $j.message.model) { $a.model = "$($j.message.model)" }
+      if (!$synthetic -and $u) {
         $a.inTok = [int]$u.input_tokens
         $a.cacheTok = [int]$u.cache_read_input_tokens
         $a.writeTok = [int]$u.cache_creation_input_tokens
         $a.outTok = [int]$u.output_tokens
         $a.tokens = $a.inTok + $a.cacheTok + $a.writeTok + $a.outTok
       }
+      if ($j.type -in 'user','assistant' -and !$j.isMeta) { $a.apiError = [bool]$j.isApiErrorMessage }
       if ($c -is [array]) {
         foreach ($b in $c) {
           if ($b.type -eq 'tool_result') {
+            $calls.Remove("$($b.tool_use_id)")
+            if ($b.is_error -or !(Test-WaitGoesOn $line)) { $a.waits.Remove("$($b.tool_use_id)"); $a.waitsOver += "$($b.tool_use_id)" }
             if ($b.is_error) {
               $errs++
-              $errText = if ($b.content -is [string]) { $b.content } else { '' }
+              $errText = if ($b.content -is [string]) { $b.content } else {
+                ($b.content | Where-Object { $_.type -eq 'text' } | Select-Object -First 1).text
+              }
               if ($errText) { $a.lastError = Short $errText 120 }
             } else {
               $errs = 0
@@ -322,9 +444,10 @@ function Parse($f, $source, $tailBytes = 262144) {
         }
       }
       if ($j.type -eq 'user' -and -not $j.isMeta) {
+        if ($c -is [string] -or $c.type -notcontains 'tool_result') { $calls.Clear() }
         $t = if ($c -is [string]) { $c } else { ($c | Where-Object { $_.type -eq 'text' } | Select-Object -First 1).text }
         if ($t -match '^\[Request interrupted') {
-          $a.kind = 'done'; $a.now = 'Stopped by you'; $a.pending = $false
+          $a.kind = 'done'; $a.now = 'Stopped by you'; $a.pending = $false; $ended = 'stopped'
         } elseif ($t -notmatch '^\s*<') {
           if ($t) { $a.task = Short $t 220; $a.edits=@() }
           $a.kind = 'think'; $a.now = 'Thinking'; $a.pending = $false
@@ -333,9 +456,13 @@ function Parse($f, $source, $tailBytes = 262144) {
         foreach ($b in $c) {
           if ($b.type -eq 'tool_use') {
             $tools += ,@($b.name, $b.input)
+            $calls["$($b.id)"] = Test-BridgeWait $b.name
+            if ($calls["$($b.id)"]) { $at = Get-RowTicks $j; if ($at) { $a.waits["$($b.id)"] = $at } }
           } elseif ($b.type -eq 'text') {
             $a.now = Short $b.text
-            $a.kind = if ($j.message.stop_reason -eq 'end_turn') { 'done' } else { 'think' }
+            $a.kind = if ($a.apiError -or $j.message.stop_reason -eq 'end_turn') { 'done' } else { 'think' }
+            if ($a.kind -eq 'done') { $calls.Clear() }
+            $ended = if ($a.apiError) { 'failed' } else { 'finished' }
           }
         }
       }
@@ -369,6 +496,7 @@ function Parse($f, $source, $tailBytes = 262144) {
           $a.rateReset = $p.rate_limits.primary.resets_at
         }
       }
+      if ($type -in 'user_message','task_started','task_complete','turn_aborted') { $calls.Clear() }
       if ($type -eq 'user_message') {
         $a.edits=@()
         $a.task = Short $p.message 220; $a.kind = 'think'; $a.now = 'Thinking'; $a.pending = $false
@@ -377,10 +505,16 @@ function Parse($f, $source, $tailBytes = 262144) {
         $a.kind = 'think'; $a.now = 'Thinking'
       } elseif ($type -eq 'task_complete' -or $type -eq 'turn_aborted') {
         $a.kind = 'done'; $a.now = if ($type -eq 'turn_aborted') { 'Turn aborted' } else { 'Finished the turn' }; $a.pending = $false
+        $ended = if ($type -eq 'turn_aborted') { 'stopped' } else { 'finished' }
+        if ($type -eq 'turn_aborted') { $a.waits = @{}; $a.waitsOver += '*' } # Nobody is left to receive the answer.
       } elseif ($type -eq 'agent_message') {
         $a.now = Short $p.message
       } elseif ($type -like '*_output') {
         $a.pending = $false; $a.kind = 'think'
+        $calls.Remove("$($p.call_id)")
+        # A yielded exec cell can return the answer under a later call. A session has only one wait at a time.
+        if (Test-WaitAnswer $line) { $a.waits = @{}; $a.waitsOver += '*' }
+        elseif ($p.call_id -and !(Test-WaitGoesOn $line)) { $a.waits.Remove("$($p.call_id)"); $a.waitsOver += "$($p.call_id)" }
         if ($p.output -and "$($p.output)" -match 'exit code[: ]+([1-9]\d*)') {
           $errs++
           $a.lastError = Short "$($p.output)" 120
@@ -393,6 +527,11 @@ function Parse($f, $source, $tailBytes = 262144) {
           try { $p.arguments | ConvertFrom-Json -ErrorAction Stop } catch { $p.arguments }
         } elseif ($p.input) { $p.input } else { $p.action }
         $tools += ,@($name, $x)
+        if ($p.call_id) {
+          $calls["$($p.call_id)"] = Test-BridgeWait $name $p.namespace $x
+          if ($calls["$($p.call_id)"] -is [string]) { $hiddenAt = Get-RowTicks $j }
+          elseif ($calls["$($p.call_id)"]) { $at = Get-RowTicks $j; if ($at) { $a.waits["$($p.call_id)"] = $at } }
+        }
       }
     }
     foreach ($t in $tools) {
@@ -428,19 +567,94 @@ function Parse($f, $source, $tailBytes = 262144) {
     }
   }
 
-  # If the 256KB tail held only a huge single JSON line, retry once with 1MB
+  # A huge line or bookkeeping rows can fill the tail. Retry once with 1 MB.
   if ($eventsSeen -eq 0 -and $tailBytes -lt 1048576 -and $f.Length -gt $tailBytes) {
     return Parse $f $source 1048576
   }
 
+  if ($source -eq 'claude' -and !$eventsSeen) { $a.noTurnInTail=$true }
   $a.errors = $errs
-  if ($errs -ge 3 -and $a.kind -ne 'done') {
-    $a.kind = 'wait'
+  $a.reason = if ($a.kind -eq 'wait') { 'question' } elseif ($a.kind -eq 'done') { $ended } else { '' }
+  # The turn is blocked on the bridge when nothing but the wait is unanswered.
+  $a.atWait = $calls.Count -gt 0 -and $calls.Values -notcontains $false
+  $a.hiddenWait = if (@($calls.Values | Where-Object { $_ -is [string] }).Count) { $hiddenAt } else { [long]0 }
+  if ($errs -ge 3 -and $a.kind -notin 'done','wait' -and (!$a.atWait -or $a.hiddenWait)) {
+    $a.kind = 'wait'; $a.reason = 'stuck'
     $a.now = "Stuck: $errs failed steps in a row"
   }
   $a.files = @($files.ToArray())
   $a.log = @($log.ToArray() | Select-Object -Last 10)
   return $a
+}
+
+# Match the project key used by the bridge store.
+function Get-FolderKey($cwd) {
+  try { return [IO.Path]::GetFullPath("$cwd").TrimEnd('\').ToLowerInvariant() } catch { return '' }
+}
+
+$bridgeSeen = @{}
+function Get-BridgeState($cwd) {
+  $now = [DateTime]::UtcNow
+  # A waiting server writes to the store every minute, and its row lasts two. An older file holds no live row.
+  $changed = [IO.File]::GetLastWriteTimeUtc((Join-Path $state 'bridge.sqlite'))
+  if ($changed.AddSeconds(120) -le $now) { return }
+  $key = Get-FolderKey $cwd
+  $seen = $bridgeSeen[$key]
+  if (!$seen -or $now -ge $seen.next -or (!$seen.failed -and $seen.stamp -ne $changed.Ticks)) {
+    $reply = Invoke-NodeWorker 'bridge.cjs' 'Agent bridge' @{ op = 'list'; cwd = $cwd }
+    if ($reply.ok -eq $true) {
+      $seen = @{ key = $key; enabled = $reply.enabled -eq $true; until = $reply.listeningUntil; next = [DateTime]::UtcNow.AddSeconds(30) }
+    } else {
+      # Keep the last answer for one short retry. Each row still ends at its own time.
+      $seen = @{ key = $key; enabled = $seen.enabled; until = $seen.until; next = [DateTime]::UtcNow.AddSeconds(3); failed = $true }
+    }
+    $seen.stamp = $changed.Ticks
+    $bridgeSeen[$key] = $seen
+  }
+  return $seen
+}
+
+# A session in a subfolder uses the server of the nearest connected folder above it.
+function Get-BridgeProject($cwd) {
+  $found = Get-BridgeState $cwd
+  if (!$found -or $found.enabled -or $null -eq $found.enabled) { return $found } # Off here, not merely unread
+  $folders = @(Get-LocalFolders | ForEach-Object { Get-FolderKey $_ })
+  $path = $found.key
+  while ($path = [IO.Path]::GetDirectoryName($path)) {
+    if ($folders -notcontains $path) { continue }
+    $found = Get-BridgeState $path
+    if ($found.enabled) { return $found }
+  }
+}
+
+# The store knows the provider and folder, not the session. A closed session can leave an open call behind,
+# so with several callers nobody is shown as listening and all of them may be.
+function Set-Listening($agents) {
+  $since = [DateTime]::UtcNow.AddMinutes(-30).Ticks # The bridge ends every wait after 25 minutes.
+  $callers = @{}
+  $hidden = @{}
+  foreach ($a in $agents) {
+    $unnamed = $a.hiddenWait -gt $since -and $a.atWait
+    $open = @($a.waits.Values | Where-Object { $_ -gt $since }).Count
+    $a.Remove('waits')
+    # An ended Codex turn cannot receive the answer, even before its transcript says so.
+    if ((!$open -and !$unnamed) -or $a.sub -or !$a.cwd -or ($a.source -eq 'codex' -and $a.reason -in 'stopped','failed')) { continue }
+    $project = Get-BridgeProject $a.cwd
+    if ($project.until.($a.source) -gt [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) {
+      $key = "$($a.source)|$($project.key)"
+      if ($open) { $callers[$key] += @(, $a) } else { $hidden[$key] += @(, $a) }
+    }
+  }
+  # Someone here is listening and nobody made a visible call, so a single unnamed one must be it.
+  foreach ($key in @($hidden.Keys)) { if (!$callers[$key] -and $hidden[$key].Count -eq 1) { $callers[$key] = $hidden[$key] } }
+  foreach ($group in $callers.Values) {
+    if ($group.Count -gt 1) { foreach ($a in $group) { $a.mayListen = $true }; continue }
+    $a = $group[0]
+    $a.listening = $true
+    $a.awaiting = $a.kind -in 'done','quiet' -or ($a.kind -ne 'wait' -and $a.atWait)
+    if ($a.awaiting) { $a.now = 'Waiting for the other agent' }
+  }
+  foreach ($a in $agents) { $a.Remove('atWait'); $a.Remove('hiddenWait') }
 }
 
 function Get-Agents {
@@ -485,7 +699,10 @@ function Get-Agents {
       $hookTime=[IO.File]::GetLastWriteTimeUtc("$mark.hooked")
       if ($hookTime -gt $seen) { $seen=$hookTime }
       $age=[Math]::Max(0,($nowUtc-$seen).TotalSeconds)
-      $asking = (Test-Path "$mark.wait") -and ([IO.File]::GetLastWriteTimeUtc("$mark.wait") -ge $mtime.AddSeconds(-5))
+      # Parallel Claude activity advances the transcript even while the CLI is waiting.
+      # Keep the existing session horizon as a fallback for missing terminal events.
+      $waitSince = if ($src[0] -eq 'claude') { $cutoff } else { $mtime.AddSeconds(-5) }
+      $asking = [IO.File]::GetLastWriteTimeUtc("$mark.wait") -ge $waitSince
       if ($age -gt 1800 -and !$pending.ContainsKey($f.BaseName)) {
         $cache.Remove($f.FullName)
         continue
@@ -518,6 +735,19 @@ function Get-Agents {
               $d[$key] = $old.data[$key]
             }
           }
+          if ($old -and $len -ge $old.len -and $src[0] -eq 'claude') {
+            if (!$d.providerName) { $d.providerName=$old.data.providerName }
+            if ($d.noTurnInTail) {
+              foreach ($field in 'kind','now','reason','apiError','atWait','hiddenWait','pending','lastError','errors','edits','files','log') { $d[$field]=$old.data[$field] }
+            }
+          }
+          # An open call can scroll out of the part that was read. After a bigger jump its answer may be missing too.
+          if ($old -and $len -ge $old.len -and $len - $old.len -le 262144 -and $d.waitsOver -notcontains '*') {
+            foreach ($id in @($old.data.waits.Keys)) {
+              if ($d.waitsOver -notcontains $id -and $old.data.waits[$id] -gt $d.waitsEnded) { $d.waits[$id] = $old.data.waits[$id] }
+            }
+          }
+          $d.Remove('waitsOver'); $d.Remove('waitsEnded')
           if (-not $d.task -and $old) { $d.task = $old.data.task }
           if (-not $d.cwd -and $old) { $d.cwd = $old.data.cwd; $d.project = $old.data.project }
           if (-not $d.started -and $old) { $d.started = $old.data.started }
@@ -533,17 +763,26 @@ function Get-Agents {
         $a.revision = [string]$mtime.Ticks
         if ($a.threadId -and !$a.providerName -and $sessionTitles[$a.threadId]) { $a.providerName=$sessionTitles[$a.threadId] }
         Set-TurnStatus $a $live $mtime
+        if ($a.signal -eq 'Codex desktop' -and $a.kind -eq 'done') {
+          $a.reason=switch ($live.status) { 'interrupted' { 'stopped' } 'failed' { 'failed' } default { 'finished' } }
+        }
+        # Desktop history can already show a newer turn or another step than the transcript.
+        if ($a.signal -eq 'Codex desktop' -and ($live.started -gt ([DateTimeOffset]$mtime).ToUnixTimeMilliseconds()+1000 -or
+            (!$live.finishedItem -and $live.item -in 'commandExecution','fileChange','webSearch','collabAgentToolCall','agentMessage'))) { $a.atWait=$false }
         Set-OfficeName $a
         if (Test-Path -LiteralPath "$mark.hooked") {
           $a.hookAge=[int][Math]::Max(0,($nowUtc-$hookTime).TotalSeconds)
           if (Test-Path -LiteralPath "$mark.event") {
             $event=[IO.File]::ReadAllText("$mark.event")
-            if ($event -in 'UserPromptSubmit','Stop','PreToolUse','PostToolUse','PermissionRequest') { $a.lastHookEvent=$event }
+            if ($event -eq 'Stop:continue') { $a.lastHookEvent='Stop' }
+            elseif ($event -in 'UserPromptSubmit','Stop','PreToolUse','PostToolUse','PostToolUseFailure','PermissionRequest','Interrupt') { $a.lastHookEvent=$event }
             if ($hookTime -gt $mtime -and (!$live -or $hookTime -gt $turnTime.AddSeconds(1))) {
-              if ($event -eq 'Stop') { $a.kind='done'; $a.now='Finished the turn'; $a.pending=$false }
-              elseif ($event -in 'UserPromptSubmit','PreToolUse','PostToolUse') {
+              if ($event -eq 'Stop') { $a.kind='done'; $a.now='Finished the turn'; $a.pending=$false; $a.reason=if ($a.apiError) { 'failed' } else { 'finished' } }
+              elseif ($event -eq 'Interrupt') { $a.kind='done'; $a.now='Interrupted'; $a.pending=$false; $a.reason='stopped' }
+              elseif ($event -in 'UserPromptSubmit','PreToolUse','PostToolUse','PostToolUseFailure','Stop:continue') {
                 $a.kind=if ($event -eq 'PreToolUse') { 'run' } else { 'think' }
                 $a.now='Turn in progress'
+                if ($event -in 'UserPromptSubmit','Stop:continue') { $a.atWait=$false }
               }
             }
           }
@@ -562,7 +801,10 @@ function Get-Agents {
 
         if ($asking) {
           $a.kind = 'wait'
-          $a.now = "Waiting for your approval: $(Get-Content "$mark.wait" -TotalCount 1)"
+          $asked = "$(Get-Content "$mark.wait" -TotalCount 1)"
+          $a.now = "Waiting for your approval: $asked"
+          # Claude Code also raises a permission request to show a question or a plan.
+          $a.reason = if ((Kind $asked) -eq 'wait') { 'question' } else { 'approval' }
         } elseif ($age -gt 180 -and $a.kind -notin 'done','wait') {
           $a.kind='quiet'
           $a.now='No recent signal. Completion unconfirmed.'
@@ -587,13 +829,17 @@ function Get-Agents {
           $a.askDetail = $a.requests[0]
           $a.ask = $a.askDetail.text
           $a.now = 'Wants your approval'
+          $a.reason = if ((Kind $a.askDetail.tool) -eq 'wait') { 'question' } else { 'approval' }
         }
+        if ($a.kind -notin 'wait','done') { $a.reason = '' }
+        $a.Remove('apiError')
         $out += $a
       } catch {
         Write-Log "Get-Agents error on $($f.FullName): $($_.Exception.Message)"
       }
     }
   }
+  Set-Listening $out
   return $out
 }
 
@@ -601,15 +847,22 @@ $officeRoot = Split-Path -Parent $page
 . (Join-Path $PSScriptRoot 'local-checks.ps1')
 . (Join-Path $PSScriptRoot 'presence.ps1')
 . (Join-Path $PSScriptRoot 'operations.ps1')
+. (Join-Path $PSScriptRoot 'git-jobs.ps1')
 . (Join-Path $PSScriptRoot 'workflow.ps1')
+. (Join-Path $PSScriptRoot 'node.ps1')
+. (Join-Path $PSScriptRoot 'memory.ps1')
+. (Join-Path $PSScriptRoot 'bridge.ps1')
+. (Join-Path $PSScriptRoot 'setup.ps1')
 
 function Quote-Arg($s) {
   if ("$s" -match '[\s"]') { return '"' + ("$s" -replace '"', '\"') + '"' }
   return "$s"
 }
 
-function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $brief = $false) {
+function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $brief = $false, $timeoutMinutes = 0, $usd = 0) {
+  if (!(Test-LaunchLimit $timeoutMinutes)) { return 'Choose a whole number of minutes from 0 to 240.' }
   $exe = Find-Cli $source
+  if (-not $exe -and (Get-CliStatus $source $exe) -eq 'desktop') { return $desktopOnly }
   if (-not $exe) { return "Could not find the '$source' CLI on PATH or standard install folders." }
   if (-not $cwd -or -not (Test-Path -LiteralPath $cwd -PathType Container)) { return "Project folder not found: $cwd" }
   $in = Join-Path $state "$([guid]::NewGuid()).prompt"
@@ -625,6 +878,7 @@ function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $
   } elseif ($source -eq 'claude') {
     $cliArgs += @('-p', '--permission-mode', 'acceptEdits')
     if ($model -and $model -match '^[a-zA-Z0-9._-]+$') { $cliArgs += @('--model', $model) }
+    if ($usd -gt 0) { $cliArgs += @('--max-budget-usd', ([double]$usd).ToString([Globalization.CultureInfo]::InvariantCulture)) }
     if ($id) { $cliArgs += @('--resume', $id) }
     else {
       $session = [guid]::NewGuid().ToString()
@@ -645,7 +899,10 @@ function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $
   if ($brief -and $source -eq 'codex' -and !$id) {
     $cliArgs = @($cliArgs[0..($cliArgs.Length-2)]) + @('--effort','low','--verbosity','low','-')
   }
+  $marker = $env:CREWFLOOR_RUN
   try {
+    # Sessions started here cannot use the dashboard's bridge commands to start more.
+    $env:CREWFLOOR_RUN = '1'
     $ext = [IO.Path]::GetExtension($exe).ToLowerInvariant()
     # A bare "-" is rejected by Windows PowerShell -File. Codex also accepts
     # a piped prompt when the positional prompt argument is omitted.
@@ -656,7 +913,12 @@ function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $
       $exe = Join-Path $env:SystemRoot 'System32\cmd.exe'
     } elseif ($ext -eq '.ps1') {
       $argLine = '-NoProfile -ExecutionPolicy Bypass -File "' + $exe + '" ' + $argLine
-      $exe = 'powershell.exe'
+      $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    }
+    # A time limit needs an owned process, including when an earlier session is resumed.
+    if (!$id -or $timeoutMinutes) {
+      Start-OwnedLaunch $exe $argLine $in $source $cwd $session $mode $target $timeoutMinutes
+      return $null
     }
     $proc = Start-Process $exe -ArgumentList $argLine -WorkingDirectory $cwd -RedirectStandardInput $in -RedirectStandardOutput "$in.out" -RedirectStandardError "$in.err" -WindowStyle Hidden -PassThru -ErrorAction Stop
     $null = $proc.Handle
@@ -666,7 +928,7 @@ function Run($source, $cwd, $id, $text, $model = '', $mode = '', $target = '', $
     if (!$proc) { [IO.File]::Delete($in) }
     Write-Log "Run error ($source in $cwd): $($_.Exception.Message)"
     return "Could not start $source. Check the CLI and working folder."
-  }
+  } finally { $env:CREWFLOOR_RUN = $marker }
 }
 
 function New-OfficeWorktree($cwd, $source) {
@@ -708,6 +970,14 @@ function Act($q) {
       return @{ok=$true;message='Opening hook settings in Notepad.'}
     } catch { return @{ok=$false;message='Could not open Notepad.'} }
   }
+  if ($action -eq 'cancelLaunch') { return Stop-OfficeLaunch $q }
+  if ($action -eq 'diffResult') { return Get-OfficeDiff $q.key }
+  if ($action -eq 'memory') { return Invoke-ProjectMemory $q }
+  if ($action -eq 'bridge') { return Invoke-ProjectBridge $q }
+  if ($action -eq 'setup') { return Get-OfficeSetup $q }
+  if ($action -eq 'repairHooks') { return Repair-OfficeHooks }
+  if ($action -eq 'addFolder') { return Add-OfficeFolder $q }
+  if ($action -eq 'removeFolder') { return Remove-OfficeFolder $q }
   if ($action -eq 'workflow') { return Change-Workflow $q }
   if ($action -eq 'localCheck') {
     $paths=@()
@@ -726,6 +996,7 @@ function Act($q) {
   }
 
   if ($action -eq 'hire') {
+    if (!(Test-LaunchLimit $q.timeoutMinutes)) { return 'Choose a whole number of minutes from 0 to 240.' }
     $cwd = "$($q.cwd)".Trim()
     $source = "$($q.source)".Trim()
     $text = "$($q.text)".Trim()
@@ -735,7 +1006,9 @@ function Act($q) {
     }
     $suffix = ''
     if ($q.worktree -is [bool] -and $q.worktree) {
-      if (!(Find-Cli $source)) { return "Could not find the '$source' CLI." }
+      $status = Get-CliStatus $source
+      if ($status -eq 'desktop') { return $desktopOnly }
+      if ($status -ne 'found') { return "Could not find the '$source' CLI." }
       try { $tree = New-OfficeWorktree $cwd $source } catch { return $_.Exception.Message }
       $cwd = $tree.cwd
       $suffix = " Worktree $($tree.branch) at $cwd"
@@ -745,7 +1018,7 @@ function Act($q) {
     if ($quick) {
       $prompt = 'Small task. Read only relevant files, keep changes focused and run a targeted verification. Summarize the result and any remaining risk in at most 100 words. If the task requires a larger change, explain why and stop.' + [Environment]::NewLine + $text
     }
-    $err = Run $source $cwd $null $prompt $model '' '' $quick
+    $err = Run $source $cwd $null $prompt $model '' '' $quick $q.timeoutMinutes
     if ($err) { return "$err$suffix" }
     $launches[0].view.brief = $quick
     Remember-Project $source $cwd
@@ -759,7 +1032,7 @@ function Act($q) {
     if (-not $text) { return 'Type a message to broadcast.' }
     $count = 0
     foreach ($a in (Get-Agents)) {
-      if ($a.sub -or -not $a.hooked -or $a.kind -in 'done','quiet') { continue }
+      if ($a.sub -or -not $a.hooked -or ($a.kind -in 'done','quiet' -and !$a.listening)) { continue }
       if ($q.cwd -and $q.cwd -ne $a.cwd) { continue }
       if ($null -ne $q.recipients -and $q.recipients -notcontains $a.id) { continue }
       $bk = Join-Path $state $a.sessionKey
@@ -795,7 +1068,7 @@ function Act($q) {
     if (-not (Test-Path -LiteralPath $askFile) -or ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($askFile)).TotalSeconds -ge 90) {
       return 'Request expired. Check the original session.'
     }
-    $reason = if ("$($q.reason)".Trim()) { "$($q.reason)".Trim() } else { 'Denied from Agent Office' }
+    $reason = if ("$($q.reason)".Trim()) { "$($q.reason)".Trim() } else { 'Denied from Crewfloor' }
     $payload = ConvertTo-Json @{ behavior=$action; message=$reason } -Compress
     try {
       [IO.File]::WriteAllText("$answerFile.tmp",$payload,$utf8NoBom)
@@ -821,7 +1094,7 @@ function Act($q) {
       if ($name) { $meta.names[$base] = $name } else { $meta.names.Remove($base) }
       Save-Meta
       Add-Activity 'rename' $(if ($name) { $name } else { $label }) 'Renamed agent' $proj $src
-      if ($name) { "Renamed to $name." } else { 'Reset to default name.' }
+      if ($name) { "Renamed to $name." } else { 'Back to its crew name.' }
     }
     'openFolder' {
       $cwd = $c.data.cwd
@@ -840,26 +1113,7 @@ function Act($q) {
       }
       "Opened terminal in $proj."
     }
-    'gitDiff' {
-      $cwd = $c.data.cwd
-      if (-not $cwd -or -not (Test-Path -LiteralPath $cwd -PathType Container)) { return @{ message = 'Folder not found.'; diff = '' } }
-      $git = Get-Command 'git' -ErrorAction SilentlyContinue | Select-Object -First 1
-      if (-not $git) { return @{ message = 'git not found on PATH.'; diff = '' } }
-      try {
-        $stat = (& $git.Source -C $cwd status -sb 2>&1) -join "`n"
-        if ($LASTEXITCODE -ne 0) { return @{ message = $stat; diff = '' } }
-        $dstat = (& $git.Source -C $cwd diff --no-ext-diff --no-textconv --stat 2>&1) -join "`n"
-        $unstaged = (& $git.Source -C $cwd diff --no-ext-diff --no-textconv --no-color 2>&1) -join "`n"
-        $staged = (& $git.Source -C $cwd diff --cached --no-ext-diff --no-textconv --no-color 2>&1) -join "`n"
-        $patch = "## Staged`n$staged`n`n## Unstaged`n$unstaged"
-        if ($patch.Length -gt 16000) { $patch = $patch.Substring(0, 16000) + "`n... (truncated)" }
-        $combined = "$stat`n`n$dstat`n`n$patch".Trim()
-        if (-not $combined) { $combined = 'Clean working tree.' }
-        @{ message = "Loaded git diff for $proj."; diff = $combined; branch = $c.data.branch; cwd = $cwd }
-      } catch {
-        @{ message = "git error: $($_.Exception.Message)"; diff = '' }
-      }
-    }
+    'gitDiff' { return Start-OfficeDiff $c.data.cwd $c.data.branch $proj }
     'fire' {
       [IO.File]::WriteAllText("$k.fire", '', $utf8NoBom)
       [IO.File]::WriteAllText("$k.gone", [DateTime]::UtcNow.ToString('o'), $utf8NoBom)
@@ -877,6 +1131,8 @@ function Act($q) {
     }
     'resume' {
       if ($c.current -and ($c.current.kind -ne 'done' -or $c.current.sub)) { return 'Only a finished lead can be resumed.' }
+      # Its session is still open, so a second process would work on the same conversation.
+      if ($c.current.listening -or $c.current.mayListen) { return 'This lead is waiting for the other agent. Send it a message instead.' }
       $id = [regex]::Match($base, '[0-9a-f]{8}-[0-9a-f-]{27}$').Value
       if (-not $id) { return 'This one cannot be restarted.' }
       Remove-Item "$k.fire", "$k.gone" -Force
@@ -894,11 +1150,11 @@ function Act($q) {
 # which preconnected or has only supplied part of a request.
 function Read-OfficeClient($pending) {
   $client=$pending.client
+  # Poll signals either data or EOF. Check the byte count afterwards so
+  # arriving data cannot be mistaken for a closed connection.
+  if (!$client.Client.Poll(0,[Net.Sockets.SelectMode]::SelectRead)) { return }
   $available=$client.Available
-  if (!$available) {
-    if ($client.Client.Poll(0,[Net.Sockets.SelectMode]::SelectRead)) { throw 'Closed' }
-    return
-  }
+  if (!$available) { throw 'Closed' }
   $count=[Math]::Min(65536,$available)
   $chunk=New-Object byte[] $count
   $read=$client.GetStream().Read($chunk,0,$count)
@@ -933,10 +1189,11 @@ function Read-OfficeClient($pending) {
   return $pending.request
 }
 
-function Open-OfficePage {
+function Open-OfficePage([switch]$PrintOnly) {
   # Only a local launch supplies a short-lived, single-use pairing code.
   $code=[guid]::NewGuid().ToString('N')
   $pairings[$code]=[DateTime]::UtcNow.AddSeconds(90)
+  if ($PrintOnly) { Write-Output ($url+'#connect='+$code); return }
   Start-Process ($url+'#connect='+$code)
 }
 
@@ -961,7 +1218,7 @@ try {
   $listener.Start()
 } catch {
   Write-Log "TcpListener start failed on $url : $($_.Exception.Message)"
-  if (!$NoBrowser) {
+  if (!$NoBrowser -and !$PrintLink) {
     try {
       $existing=[Threading.EventWaitHandle]::OpenExisting($signalName)
       [void]$existing.Set()
@@ -979,16 +1236,20 @@ if ($Tray) {
   try { . (Join-Path $PSScriptRoot 'tray.ps1') }
   catch { Write-Log "Tray unavailable: $($_.Exception.Message)"; $trayIcon=$null }
 }
-if (!$NoBrowser) { Open-OfficePage }
-Write-Host "Agent Office v$version is open at $url"
+if ($PrintLink) { Open-OfficePage -PrintOnly }
+elseif (!$NoBrowser) { Open-OfficePage }
+Write-Host "Crewfloor v$version is open at $url"
 $nextLaunchCheck = [DateTime]::MinValue
+$readinessUntil = [DateTime]::MinValue
 
 try {
   while ($true) {
+    Update-OfficeDiffs
     if ($launches.Count -and [DateTime]::UtcNow -ge $nextLaunchCheck) {
       Update-Launches @()
       $nextLaunchCheck = [DateTime]::UtcNow.AddSeconds(3)
     }
+    try { Step-Bridge } catch { Write-Log "Bridge: $($_.Exception.Message)" }
     if ($workflow.watched.Count -and [DateTime]::UtcNow -ge $nextObservation) {
       try { Observe-OfficeTurns @(Get-Agents) } catch { $nextObservation=[DateTime]::UtcNow.AddSeconds(15); Write-Log "Observation: $($_.Exception.Message)" }
     }
@@ -1040,6 +1301,9 @@ try {
 
       if ($req.headers['host'] -notin "127.0.0.1:$Port","localhost:$Port") {
         $status = 403; $statusText = 'Forbidden'; $body = '{}'
+      } elseif ($req.method -eq 'GET' -and $path.StartsWith('/') -and $path.Substring(1) -cin $officeAssets) {
+        $type = if ($path.EndsWith('.css')) { 'text/css; charset=utf-8' } else { 'text/javascript; charset=utf-8' }
+        $body = [IO.File]::ReadAllText((Join-Path $officeRoot $path.Substring(1)), [Text.Encoding]::UTF8)
       } elseif ($path -eq '/favicon.ico') {
         $status = 204; $statusText = 'No Content'; $type = $null
       } elseif ($path -eq '/health') {
@@ -1068,6 +1332,11 @@ try {
         $agents = @(Get-Agents)
         Observe-OfficeTurns $agents
         Update-Launches $agents
+        # Searching for a CLI that is not installed is slow, and the page asks every two seconds.
+        if ([DateTime]::UtcNow -ge $readinessUntil) {
+          $readiness = @{ claude = Get-CliReadiness 'claude'; codex = Get-CliReadiness 'codex' }
+          $readinessUntil = [DateTime]::UtcNow.AddSeconds(15)
+        }
         $lastHook = $null
         $lhFile = Join-Path $state 'last-hook'
         if (Test-Path $lhFile) { $lastHook = ([IO.File]::ReadAllText($lhFile)).Trim() }
@@ -1085,9 +1354,11 @@ try {
           activity = @($activity.ToArray())
           rules = @($rules)
           clis = @{
-            claude = [bool](Find-Cli 'claude')
-            codex = [bool](Find-Cli 'codex')
+            claude = ($readiness.claude.status -eq 'found')
+            codex = ($readiness.codex.status -eq 'found')
           }
+          cliStatus = @{ claude = $readiness.claude.status; codex = $readiness.codex.status }
+          readiness = $readiness
           lastHook = $lastHook
         } -Depth 7 -Compress
       } elseif ($path -eq '/cmd') {
@@ -1124,6 +1395,7 @@ try {
     }
   }
 } finally {
+  Close-OfficeDiffs
   try { $listener.Stop() } catch {}
   if ($openSignal) { $openSignal.Dispose() }
   foreach ($pending in $clients) { $pending.client.Close(); $pending.buffer.Dispose() }
