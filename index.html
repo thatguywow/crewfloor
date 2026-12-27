@@ -3,7 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Crewfloor</title>
+<title>Crewfloor · a live office for your coding agents</title>
+<meta name="description" content="Watch and manage Claude Code and Codex sessions as people in a live isometric office. Local, free and open source for Windows.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Crewfloor · a live office for your coding agents">
+<meta property="og:description" content="Watch and manage Claude Code and Codex sessions as people in a live isometric office.">
+<meta property="og:url" content="https://thatguywow.github.io/crewfloor/">
+<meta property="og:image" content="https://thatguywow.github.io/crewfloor/screenshots/mission.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230e1930'/%3E%3Cpath d='M8 3l5 3-5 3-5-3zM3 7v3l5 3 5-3V7L8 10z' fill='%234de1ff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="ui/styles.css">
 </head>
 <body>
@@ -11,18 +19,19 @@
   <div class="brand">
     <span class="brand-dot"></span>
     <h1>Crewfloor</h1>
-    <span class="ver" id="ver">v2.8.0-rc.3</span>
+    <span class="ver" id="ver">v2.8.0</span>
   </div>
   <div id="status"></div>
   <div class="spacer"></div>
   <div class="hdr-group">
     <button id="director" title="Plan and assign work locally">Director</button>
+    <button id="setup" title="Check this PC, add a folder and see the next step">Setup</button>
     <button id="helpers" title="Run local checks without model tokens">Helpers</button>
     <button id="hireBtn" title="Hire a new agent (H)">+ Hire</button>
     <button id="bcastBtn" title="Broadcast to all active agents (B)">Broadcast</button>
     <button id="rulesBtn" title="Auto-triage approval rules">Rules</button>
     <button id="alerts" title="Toggle sound & desktop alerts">Alerts: Off</button>
-    <button id="lblMode" title="Toggle compact or full labels">Labels: Compact</button>
+    <button id="lblMode" title="Names only, or names with what each agent is about">Labels: Compact</button>
   </div>
   <div class="hdr-group">
     <button data-t="mission" title="Mission control orbital deck">Mission</button>
@@ -230,14 +239,19 @@
       <kbd>Esc</kbd><span>Close drawer / modal / deselect</span>
       <kbd>?</kbd><span>Show or hide this shortcut guide</span>
     </div>
+    <h2 style="margin-top:14px">Agent status</h2>
+    <ul id="statusLegend" class="st-legend" aria-label="Agent status icons"></ul>
   </div>
 </div>
 
+<script src="ui/status.js"></script>
 <script src="ui/scene.js"></script>
 <script src="ui/input.js"></script>
 <script src="ui/api.js"></script>
 <script src="ui/panels.js"></script>
 <script src="ui/memory.js"></script>
+<script src="ui/bridge.js"></script>
+<script src="ui/setup.js"></script>
 <script src="ui/render.js"></script>
 <script src="ui/demo.js"></script>
 <script src="ui/start.js"></script>

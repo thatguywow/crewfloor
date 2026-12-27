@@ -19,6 +19,12 @@ const $$ = s => [...document.querySelectorAll(s)];
 const cv = $('#c'), ov = $('#o'), g = cv.getContext('2d'), o = ov.getContext('2d');
 let TOKEN='';
 async function startOffice() {
+  if (HOSTED) {
+    $('#demo').click();
+    $('#demo').textContent='Get Crewfloor'; $('#demo').title='Open the project on GitHub';
+    setInterval(poll,2000);
+    return;
+  }
   // Clear the one-use launch fragment before displaying or storing anything.
   const ticket=new URLSearchParams(location.hash.slice(1)).get('connect');
   if (ticket) history.replaceState(null,'',location.pathname);
@@ -37,7 +43,10 @@ async function startOffice() {
 }
 
 
-let th = 'mission', agents = [], projects = [], activity = [], rules = [], clis = {claude:true,codex:true}, lastHook = null;
+let th = 'mission', agents = [], projects = [], activity = [], rules = [], clis = {claude:true,codex:true}, cliStatus = {}, lastHook = null;
+// The page published on the web has no server behind it, so it only ever shows the demo.
+const REPO='https://github.com/thatguywow/crewfloor';
+const HOSTED=!['127.0.0.1','localhost','[::1]',''].includes(location.hostname);
 let demo = false, sel = null, hoverId = null, tab = 'agents', compactLabels = true;
 let filterState = null, filterSrc = '', searchTxt = '';
 let S = 30, OX = 0, OY = 0, K = 0, t = 0, zoom = 1, panX = 0, panY = 0;
@@ -52,7 +61,9 @@ const cat = {x:11.9, y:2.15, tx:11.9, ty:2.15, wait:8, purr:0, dir:'front'};
 try { th = T[localStorage.look] ? localStorage.look : th; } catch(e) {}
 function setTheme(n) {
   th = n; document.documentElement.dataset.look = n;
+  document.documentElement.style.colorScheme = n==='loft' ? 'light' : 'dark'; // Native lists and scrollbars
   for (const k in T[n]) document.documentElement.style.setProperty('--' + k, T[n][k]);
+  for (const k in TONES) document.documentElement.style.setProperty('--tone-' + k, toneColor(k,n));
   $$('[data-t]').forEach(b => b.setAttribute('aria-pressed', b.dataset.t == n));
   try { localStorage.look = n; } catch(e) {}
 }
@@ -95,17 +106,19 @@ const floorAgents = () => agents.filter(onFloor);
 const NAMES = 'Ada Alan Grace Linus Hedy Dennis Radia Ken Barbara Guido Margaret Tim Donald Edsger Frances Leslie'.split(' ');
 const SKINS = ['#f2c7a0','#c98e66','#8d5a3c','#e8b48c'];
 const HAIRS = ['#2b1d16','#6b3f22','#d9a441','#20222c','#7a332a'];
-const VERB = {type:'Writing',run:'Running',read:'Reading',web:'Searching',think:'Thinking',delegate:'Delegating',wait:'Needs you',done:'Finished',quiet:'Quiet'};
-const ICON = {type:'✎',run:'▶',read:'◎',web:'⊕',think:'…',delegate:'⇄',wait:'!',done:'✓',quiet:'…'};
-const SCREEN = {type:'#4ee08a',run:'#ff9f43',read:'#4de1ff',web:'#b88cff',think:'#dfe7ff',delegate:'#ffd23f',wait:'#ff5d6c'};
-const STATE = [['Needs help','#ff5d6c'],['Working','#2ecc71'],['Finished','#8f9eb5'],['Quiet','#c39656']];
+const SCREEN = {type:'#4ee08a',run:'#ff9f43',read:'#4de1ff',web:'#b88cff',think:'#dfe7ff',delegate:'#ffd23f',wait:'#ff5d6c',listening:'#6cb0ff'};
+// Indexed by GROUP in status.js. Below 2 means the agent may still be editing.
+const STATE = [['Needs help','needs'],['Working','working'],['Listening','listening'],['Finished','rest'],['Quiet','rest']];
 const PROJ_COLORS = ['#4de1ff','#ffbe6b','#b88cff','#4ee08a','#ff7eb6','#ffd23f'];
 
-const state = a => a.kind == 'wait' ? 0 : a.kind == 'done' ? 2 : a.kind==='quiet' ? 3 : 1;
+const state = a => agentStatus(a).group;
 const hash = s => [...String(s)].reduce((h,c) => (h*31 + c.charCodeAt(0))>>>0, 7);
 const srcColor = a => a.source == 'codex' ? '#17a884' : a.source==='local' ? '#9877eb' : '#e07a52';
 const projColor = p => PROJ_COLORS[hash(p || 'default') % PROJ_COLORS.length];
-const agentName = a => a.customName || a.providerName || (bodies.get(a.id)?.name) || NAMES[hash(a.id) % NAMES.length];
+const agentName = a => a.customName || (bodies.get(a.id)?.name) || NAMES[hash(a.id) % NAMES.length];
+// What the chat or helper is about, shown under the name.
+const agentAbout = a => a.title || a.task || a.project || '';
+const isLead = a => !a.sub && !a.job;
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
 const fmtAge = s => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s/60)}m` : `${Math.floor(s/3600)}h`;
 const fmtTime = iso => { try { return new Date(iso).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}); } catch(e) { return ''; } };
@@ -201,7 +214,7 @@ function filteredAgents() {
     if (filterSrc && a.source !== filterSrc) return false;
     if (!onFloor(a)) return false;
     if (q) {
-      const hay = [agentName(a), a.task, a.now, a.project, a.branch, a.model, ...(a.files||[])].join(' ').toLowerCase();
+      const hay = [agentName(a), a.title, a.task, a.now, a.project, a.branch, a.model, ...(a.files||[])].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -294,7 +307,7 @@ function sync() {
     } else bodies.delete(id);
   }
   // Keep the same cushion until a break ends, even if polling order changes.
-  const breaks = floor.filter(a=>a.kind==='done');
+  const breaks = floor.filter(isIdle);
   const occupied = new Set(breaks.map(a=>bodies.get(a.id)?.seat));
   const usedDesks = new Set([...bodies.values()].map(b=>b.desk));
   const usedNames = new Set([...bodies.values()].map(b=>b.name));
@@ -314,7 +327,7 @@ function sync() {
       bodies.set(a.id,b);
     }
     b.a = a;
-    if (a.kind!=='done') b.seat = undefined;
+    if (!isIdle(a)) b.seat = undefined;
     else if (b.seat==null) {
       const seat = sofaSeats.findIndex((_,i)=>!occupied.has(i));
       if (seat>=0) { b.seat = seat; occupied.add(seat); }
@@ -401,7 +414,7 @@ function person(b) {
   // Arms (typing forward when seated at desk, waving when waiting, swinging when walking!)
   if (pose == 'desk') {
     for (const side of [-1,1]) {
-      const tap = a.kind==='type' ? Math.max(0,Math.sin(t*15+side*1.6))*.06 : 0;
+      const tap = a.kind==='type' && !a.awaiting ? Math.max(0,Math.sin(t*15+side*1.6))*.06 : 0;
       const dx=side*.32-.075;
       p(dx,.06,z+.29,.15,.46,.15,shirt);
       p(dx,.49,z+.35+tap,.15,.16,.12,skin);
@@ -464,8 +477,9 @@ function chair(x, y) {
 
 function desk(x, y, b) {
   const c = T[th], a = b && b.a;
-  const here = b && !b.path.length && a.kind != 'done';
-  const col = here && SCREEN[a.kind];
+  const here = b && !b.path.length && !isIdle(a);
+  const listening = here && state(a)===GROUP.listening;
+  const col = here && SCREEN[listening ? 'listening' : a.kind];
   contactShadow(x-0.96, y+0.04, 2.02, 1.04, 0.26);
   // Glowing light spill illuminating the agent AND desk surface from the screen facing them!
   if (col) glow(x-0.12, y+0.68, 1.28, a.kind=='wait' ? 2.4 + Math.sin(t*6)*0.4 : 1.45, col+'48');
@@ -497,7 +511,7 @@ function desk(x, y, b) {
   box(x-0.51, y+0.22, 1.15, 0.82, 0.01, 0.56, col ? shade6(col, .34) : '#242c40');
   if (col) {
     for (let l = 0; l < 4; l++) {
-      box(x-0.44, y+0.23, 1.60-l*0.12, 0.18 + ((l*5 + (a.kind=='think'?0:(t*5|0))) % 6)*0.09, 0.01, 0.05, col);
+      box(x-0.44, y+0.23, 1.60-l*0.12, 0.18 + ((l*5 + (listening || a.kind=='think'?0:(t*5|0))) % 6)*0.09, 0.01, 0.05, col);
     }
   }
   // Keyboard & mouse positioned near the agent (`y+0.55..0.82`)
@@ -524,7 +538,7 @@ function plant(x, y, potCol = '#a4573a') {
   }
 }
 
-function tally() { return [0,1,2,3].map(i => floorAgents().filter(a => state(a) == i).length); }
+function tally() { return STATE.map((_,i) => floorAgents().filter(a => state(a) == i).length); }
 
 function room() {
   const c = T[th], H = 4.2;
@@ -689,9 +703,9 @@ function room() {
   poly(th=='loft'?'#4e5953':'#151b2c',[[0,4,1.3],[0,8.3,1.3],[0,8.3,3.7],[0,4,3.7]]);
   poly(th=='loft'?'#f0f2ec':th=='night'?'#1a121b':'#07131f',[[0,4.15,1.45],[0,8.15,1.45],[0,8.15,3.55],[0,4.15,3.55]]);
   const n = tally();
-  [1,0,2].forEach((s,i) => {
+  [GROUP.working,GROUP.needs,GROUP.finished].forEach((s,i) => {
     const y = 7.6 - i*1.25, h = 0.14 + Math.min(n[s], 8)*0.22;
-    poly(STATE[s][1],[[0,y,1.65],[0,y-0.7,1.65],[0,y-0.7,1.65+h],[0,y,1.65+h]]);
+    poly(TONES[STATE[s][1]][0],[[0,y,1.65],[0,y-0.7,1.65],[0,y-0.7,1.65+h],[0,y,1.65+h]]);
   });
 }
 
@@ -888,7 +902,7 @@ function drawOverlays() {
   // Subagent glowing tether beams
   o.save(); o.setLineDash([5, 5]); o.lineDashOffset = -t*18; o.lineWidth = 1.6;
   for (const b of bodies.values()) {
-    const a = b.a; if (!a.sub || !a.parentId || (a.kind==='done'&&hoverId!==a.id&&sel!==a.id)) continue;
+    const a = b.a; if (!a.sub || !a.parentId || (isIdle(a)&&hoverId!==a.id&&sel!==a.id)) continue;
     const parent = [...bodies.values()].find(p => p.a.threadId === a.parentId || p.a.sessionKey == a.parentId || p.a.id == a.parentId);
     if (!parent) continue;
     const [x1,y1] = P(b.x, b.y, 1.2), [x2,y2] = P(parent.x, parent.y, 1.35);
@@ -919,32 +933,35 @@ function zs(x,y,z) {
 }
 
 function label(b, used) {
-  const a = b.a, s = state(a);
+  const a = b.a, info = agentStatus(a), s = info.group;
   const dim = (filterState !== null && s !== filterState) || (filterSrc && a.source !== filterSrc) || (searchTxt && !filteredAgents().includes(a));
   let [px,py] = P(b.x, b.y, a.sub ? 2.05 : 2.45);
-  if (s == 2 && !a.job && !b.path.length) zs(b.x, b.y, 1.85);
+  if (isIdle(a) && !a.job && !b.path.length) zs(b.x, b.y, 1.85);
   const fullName=agentName(a);
   const name=fullName.length>22?fullName.slice(0,20)+'…':fullName;
-  const showFull = !compactLabels || sel == a.id || hoverId == a.id || s == 0 || b.out || b.boost > t;
+  const focus = sel == a.id || hoverId == a.id, showWord = focus || s == 0 || b.out || b.boost > t;
   const text = b.out ? `${name}: clearing desk`
     : b.boost > t ? `${name}: on it!`
-    : a.job ? `${name} · ${a.jobStatus==='Failed'?'Failed':s===0?'Findings':a.jobStatus==='Report ready'?'Ready':a.jobStatus}`
-    : s === 3 ? `${name} · Quiet`
-    : s == 0 ? `! ${name} needs you`
-    : showFull ? `${ICON[a.kind] || ''} ${name}: ${VERB[a.kind]}`
-    : `${a.sub?'↳ ':''}${ICON[a.kind] || ''} ${name}`;
-  o.font = '600 11px "Segoe UI",system-ui,sans-serif';
-  const w = o.measureText(text).width + 20, h = 19;
+    : `${a.sub?'↳ ':isLead(a)?'★ ':''}${name}${a.job||showWord?' · '+(info.short||info.word):''}`;
+  const nameFont = '600 11px "Segoe UI",system-ui,sans-serif', aboutFont = '10px "Segoe UI",system-ui,sans-serif';
+  // A crowded floor keeps the names and shows what each one is about on hover.
+  let about = !a.job && !b.out && (focus || !compactLabels && floorAgents().length <= 10) ? agentAbout(a) : '';
+  o.font = aboutFont;
+  const room = focus ? 230 : 140;
+  if (o.measureText(about).width > room) { while (about && o.measureText(about+'…').width > room) about = about.slice(0,-1); about = about.trimEnd()+'…'; }
+  const aboutWidth = about ? o.measureText(about).width : 0;
+  o.font = nameFont;
+  const w = Math.max(o.measureText(text).width + 28, aboutWidth + 14), h = about ? 32 : 19;
   const vw = ov.clientWidth || 800;
   px = Math.max(w/2 + 6, Math.min(vw - w/2 - 6, px));
   const anchor = [px,py];
   py = Math.max(h + 8, py);
   for (let guard = 0; guard < 14; guard++) {
-    const hit = used.find(r => Math.abs(r[0]-px) < (r[2]+w)/2 + 4 && Math.abs(r[1]-py) < h + 3);
+    const hit = used.find(r => Math.abs(r[0]-px) < (r[2]+w)/2 + 4 && py-h < r[1]+4 && r[1]-r[3] < py+4);
     if (!hit) break;
-    py = hit[1] - h - 4;
+    py = hit[1] - hit[3] - 5;
   }
-  used.push([px,py,w]);
+  used.push([px,py,w,h]);
   labelBoxes.push({id:a.id, x:px-w/2, y:py-h, w, h});
 
   o.save();
@@ -954,17 +971,23 @@ function label(b, used) {
     o.beginPath();o.moveTo(px,py);o.lineTo(...anchor);o.stroke();
   }
   const rx = px - w/2, ry = py - h;
-  o.fillStyle = s == 0 ? STATE[0][1] : T[th].panel;
+  o.fillStyle = s == 0 ? TONES.needs[0] : T[th].panel;
   o.beginPath();
   if (o.roundRect) o.roundRect(rx, ry, w, h, 5); else o.rect(rx, ry, w, h);
   o.fill();
   o.strokeStyle = sel == a.id ? T[th].accent : hoverId == a.id ? T[th].ink : srcColor(a);
   o.lineWidth = sel == a.id ? 2.5 : 1.4;
   o.stroke();
-  o.fillStyle = STATE[s][1];
-  if (s) { o.beginPath(); o.arc(rx + 8, ry + h/2, 2.8, 0, Math.PI*2); o.fill(); }
   o.fillStyle = s == 0 ? '#210308' : T[th].ink;
-  o.fillText(text, rx + (s ? 14 : 8), ry + 13.5);
+  o.fillText(text, rx + 21, ry + 13.5);
+  if (about) {
+    o.font = aboutFont;
+    o.fillStyle = s == 0 ? '#210308' : T[th].muted || T[th].ink;
+    o.fillText(about, rx + 7, ry + 26);
+  }
+  // A slow swell sets listening apart from idle. Reduced motion holds t at 0, fully opaque.
+  if (s == GROUP.listening) o.globalAlpha *= .8 + .2*Math.cos(t*1.5);
+  drawStatus(o, info, rx + 6, ry + 4, 11, s == 0 ? '#210308' : toneColor(info.tone, th));
   o.restore();
 }
 

@@ -5,33 +5,33 @@ $trayIcon = $null
 $connectionCache = $null
 $nextCheck = [DateTime]::MinValue
 
+# What the provider's settings file says. This does not show that the provider trusts or runs the hooks.
+function Get-HookState($src) {
+  $file = if ($src -eq 'claude') { Join-Path $claude 'settings.json' } else { Join-Path $codex 'hooks.json' }
+  if (!(Test-Path -LiteralPath $file)) { return @{state='missing';count=0;missing=@()} }
+  try {
+    $cfg = [IO.File]::ReadAllText($file) | ConvertFrom-Json -ErrorAction Stop
+    $has = { param($event)
+      foreach ($group in $cfg.hooks.$event) {
+        foreach ($h in $group.hooks) { if (Test-OfficeHook $h $PSScriptRoot) { return $true } }
+      }
+      return $false
+    }
+    $count = @('PreToolUse','PostToolUse','Stop','UserPromptSubmit','PermissionRequest' | Where-Object { & $has $_ }).Count
+    # Installed for Claude Code only. Without them, stops and failed tools are missed.
+    $missing = @(if ($src -eq 'claude') { 'Interrupt','PostToolUseFailure' | Where-Object { !(& $has $_) } })
+    $state = if (!$count) { 'missing' } elseif ($count -lt 5 -or $missing.Count) { 'partial' } else { 'ready' }
+    return @{state=$state;count=$count;missing=$missing}
+  } catch { return @{state='unreadable';count=0;missing=@()} }
+}
+
 function Get-OfficeIntegration {
   if ([DateTime]::UtcNow -lt $script:nextCheck) { return $script:connectionCache }
   $result = @{}
   foreach ($src in 'claude','codex') {
-    $file = if ($src -eq 'claude') { Join-Path $claude 'settings.json' } else { Join-Path $codex 'hooks.json' }
-    $result[$src] = 'No Office hooks'
-    if (!(Test-Path -LiteralPath $file)) { continue }
-    try {
-      $cfg = [IO.File]::ReadAllText($file) | ConvertFrom-Json -ErrorAction Stop
-      $count = 0
-      foreach ($event in 'PreToolUse','PostToolUse','Stop','UserPromptSubmit','PermissionRequest') {
-        $found = $false
-        foreach ($group in $cfg.hooks.$event) {
-          foreach ($h in $group.hooks) {
-            if (Test-OfficeHook $h $PSScriptRoot) { $found = $true }
-          }
-        }
-        if ($found) { $count++ }
-      }
-      if ($count) {
-        $result[$src] = "$count/5 core hooks configured"
-        if ($src -eq 'claude') {
-          $hasInterrupt=$cfg.hooks.Interrupt | ForEach-Object { $_.hooks } | Where-Object { Test-OfficeHook $_ $PSScriptRoot }
-          if (!$hasInterrupt) { $result[$src]+=' / Interrupt missing' }
-        }
-      }
-    } catch { $result[$src] = 'Settings unreadable' }
+    $hooks = Get-HookState $src
+    $result[$src] = if ($hooks.state -eq 'unreadable') { 'Settings unreadable' } elseif (!$hooks.count) { 'No Office hooks' }
+      else { "$($hooks.count)/5 core hooks configured$(if ($hooks.missing) { " / $($hooks.missing -join ', ') missing" })" }
   }
   $script:connectionCache = $result
   $script:nextCheck = [DateTime]::UtcNow.AddSeconds(15)
@@ -161,9 +161,11 @@ function Start-OfficeReview($a,$q) {
   return @{ok=$true;message='Review requested. Follow progress in Review.'}
 }
 
+$signInHint='Check provider sign-in in your terminal.'
+$signInSeen=@{}
 function Get-LaunchHint($stderr) {
   # Only return fixed messages. Provider stderr can contain prompts or secrets.
-  if ($stderr -match 'unauthori[sz]ed|401|authenticat|not logged|login|api.key|sign in') { return 'Check provider sign-in in your terminal.' }
+  if ($stderr -match 'unauthori[sz]ed|401|authenticat|not logged|login|api.key|sign in') { return $signInHint }
   if ($stderr -match 'quota|rate.limit|429') { return 'Provider quota or rate limit reached.' }
   if ($stderr -match 'unrecognized|unexpected argument|unknown option|invalid option') { return 'CLI options unsupported. Check the client version.' }
   if ($stderr -match 'permission|access denied|not trusted') { return 'Check project access and trust settings.' }
@@ -449,6 +451,11 @@ function Update-Launches($agents) {
       if ($job.owner) { $job.owner.Dispose(); $job.owner=$null }
       $job.process.Dispose()
       $actor=if ($v.role) { $v.role } elseif ($v.mode) { 'Overseer' } else { $v.source }
+      # Sign-in is never read from provider files. Only a real launch result counts as evidence.
+      if ($v.source -in 'claude','codex' -and !$v.role -and !$job.reason) {
+        if ($v.exitCode -eq 0) { $signInSeen[$v.source]=@{state='worked';at=[DateTime]::UtcNow.ToString('o')} }
+        elseif ($v.hint -eq $signInHint) { $signInSeen[$v.source]=@{state='rejected';at=[DateTime]::UtcNow.ToString('o')} }
+      }
       $statusText=if ($v.role -and $v.summary) { $v.summary } else { $v.status }
       $eventKind=if ($v.issues -or $job.reason -or $v.status -eq 'Failed') { 'failed' } else { 'result' }
       Add-OfficeEvent $v.cwd $eventKind $actor $statusText $v.key

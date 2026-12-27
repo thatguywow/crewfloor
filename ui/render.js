@@ -35,7 +35,7 @@ function renderApprovals() {
 
 function renderStatus() {
   const n = tally();
-  $('#status').innerHTML = n.map((c,i) => i===3&&!c&&filterState!==i ? '' : `<button class="pill" data-st="${i}" aria-pressed="${filterState===i}"><span class="dot" style="background:${STATE[i][1]}"></span>${c} ${STATE[i][0].toLowerCase()}</button>`).join('');
+  $('#status').innerHTML = n.map((c,i) => (i===GROUP.listening||i===GROUP.quiet)&&!c&&filterState!==i ? '' : `<button class="pill" data-st="${i}" aria-pressed="${filterState===i}"><span class="dot" style="background:var(--tone-${STATE[i][1]})"></span>${c} ${STATE[i][0].toLowerCase()}</button>`).join('');
   $$('[data-st]').forEach(b => b.onclick = () => { const s = Number(b.dataset.st); filterState = filterState===s ? null : s; render(); });
   $('#tAgents').textContent = floorAgents().length;
   $('#tAgents').className = 'tab-badge' + (waitingQueue().length ? ' alert' : '');
@@ -64,12 +64,12 @@ function renderCtl() {
   const a = agents.find(x => x.id == sel);
   $('#ctl').hidden = !a || tab != 'agents';
   if (!a || tab != 'agents') return;
-  const idle = a.kind == 'done', can = demo || (!a.sub && a.kind!=='quiet' && (idle || a.hooked));
+  const s = state(a), idle = canRestart(a), can = demo || (!a.sub && (s!==GROUP.quiet || a.listening) && (idle || a.hooked));
   $('#who').textContent = agentName(a) + (a.queued ? ' · msg queued' : '');
   const meta = [`<span class="badge ${a.source}">${a.source=='codex'?'Codex':'Claude Code'}</span>`];
   if (a.signal) meta.push(`<span class="badge muted">${esc(a.signal)}</span>`);
-  if (a.providerName && a.providerName!==agentName(a)) meta.push(`<span class="fine">Provider · ${esc(a.providerName)}</span>`);
-  if (a.sub) meta.push(`<span class="badge sub">Helper</span>`);
+  meta.push(`<span class="badge ${a.sub?'sub':'lead'}">${a.sub?'Helper':'★ Lead'}</span>`);
+  if (a.title) meta.push(`<span class="fine">${esc(a.title)}</span>`);
   if (a.project) meta.push(`<span class="badge muted" style="border-color:${projColor(a.project)}66">${esc(a.project)}</span>`);
   if (a.branch) meta.push(`<span class="badge branch">⎇ ${esc(a.branch)}</span>`);
   if (a.tokens) meta.push(`<span class="badge cost" title="Illustrative model-family estimate, excludes subscription pricing.">${usageLabel(a)}</span>`);
@@ -85,38 +85,44 @@ function renderCtl() {
   $('#conflictAgent').hidden=!overlaps(a);
   $('#acts').hidden = !can;
   $('#why').textContent = a.sub && !demo ? 'Helper agents take orders through their lead agent.'
-    : a.kind==='quiet' ? 'No recent activity. Waiting for the next signal before enabling orders.'
-    : !can ? 'No hook signal yet. In Codex type /hooks and trust them, or restart the session.'
+    : s===GROUP.quiet && !a.listening ? 'No recent activity. Waiting for the next signal before enabling orders.'
+    : !can ? a.source==='codex' ? 'No hook signal yet. In Codex type /hooks and trust them, or restart the session.' : 'No hook signal yet. Restart the session.'
     : idle ? 'Idle: sending restarts it in the background. Close its terminal first.'
+    : isIdle(a) ? 'Another session here is waiting too, so this one may still be open. Messages arrive at its next step.'
+    : a.listening && s>=GROUP.listening ? 'Listening for the other agent. Messages arrive once that wait ends.'
     : 'Messages arrive at its next tool step or turn end.';
 }
 
+const leadName=a=>{ const lead=agents.find(x=>!x.sub&&x.sessionKey&&a.parentId&&x.sessionKey.endsWith(a.parentId)); return lead?agentName(lead):'its lead'; };
 function renderAgents() {
   const list = filteredAgents();
   $('#list').innerHTML = list.map(a => {
-    const s = state(a), pct = a.contextLimit ? Math.min(100,Math.round(100*a.tokens/a.contextLimit)) : null;
+    const info = agentStatus(a), pct = a.contextLimit ? Math.min(100,Math.round(100*a.tokens/a.contextLimit)) : null;
     const shared = overlaps(a);
     const ctxCol = pct >= 85 ? 'var(--err)' : pct >= 65 ? 'var(--warn)' : '#2ecc71';
     const isSel = sel == a.id;
-    return `<div class="card ${isSel?'sel':''}" style="--c:${STATE[s][1]}" data-id="${esc(a.id)}" tabindex="0">
+    return `<div class="card ${isSel?'sel':''}" style="--c:var(--tone-${info.tone})" data-id="${esc(a.id)}" tabindex="0">
       <div class="card-top">
         <div class="card-title">
-          <b title="${esc(a.providerName||agentName(a))}">${esc(agentName(a))}</b>
-          <span class="badge ${a.source}">${a.source==='local'?'Local':a.source=='codex'?'Codex':'Claude'}</span>
+          <span class="src-dot ${a.source}" role="img" aria-label="${providerName(a.source)}" title="${providerName(a.source)}"></span>
+          <b>${esc(agentName(a))}</b>
+          ${isLead(a) ? '<span class="badge lead" title="Main agent">★ Lead</span>' : ''}
           ${decks.length>1&&positions.has(a.id)?`<span class="badge muted">${decks[positions.get(a.id)].name}</span>`:''}
-          ${a.sub ? '<span class="badge sub">'+esc(a.providerRole||'sub')+'</span>' : ''}
+          ${a.sub ? `<span class="badge sub" title="Works for ${esc(leadName(a))}">↳ ${esc(a.providerRole||'Helper')}</span>` : ''}
           ${a.grant ? '<span class="badge branch">Pass active</span>' : ''}
         </div>
-        <span style="font-size:11px;font-weight:700;color:${STATE[s][1]}">${a.job?esc(a.jobStatus):VERB[a.kind]}</span>
+        <span class="st" title="${a.job?esc(a.now):info.note}">${statusSvg(info)}${esc(a.job?a.jobStatus:info.word)}</span>
       </div>
+      ${a.title ? `<div class="card-about">${esc(a.title)}</div>` : ''}
       <div class="card-now">${esc(a.now)}</div>
-      ${a.task ? `<div class="card-task">${esc(a.task)}</div>` : ''}
+      ${a.task && a.task!==a.title ? `<div class="card-task">${esc(a.task)}</div>` : ''}
       ${shared?`<div class="err-note" title="Multiple active sessions requested edits to the same file in recent transcript data">Shared edit · ${esc(shared)}</div>`:''}
       ${a.lastError && a.errors > 0 ? `<div class="err-note">⚠ ${esc(a.lastError)}</div>` : ''}
       <div class="card-meta">
         <span><span style="color:${projColor(a.project)}">■</span> ${esc(a.project || 'unknown')}</span>
         ${a.branch ? `<span>⎇ ${esc(a.branch)}</span>` : ''}
         <span>${fmtAge(a.age||0)} ago</span>
+        ${a.listening&&info.key!=='listening'?'<span title="A wait for the other agent is open in the background">Also listening</span>':''}
         ${a.signal?`<span>${esc(a.signal)} · ${a.hooked?'Hook seen':'No hook'}</span>`:''}
         <span>${a.source==='local'?'0 tok':a.tokens ? a.tokens.toLocaleString()+' latest tok' : 'Usage unavailable'}</span>
         ${a.tokens ? `<span title="Illustrative token rates, not a bill">${usageLabel(a)}</span>` : ''}
@@ -156,10 +162,11 @@ function observeShifts() {
   for(const a of agents) {
     if (a.job) continue;
     if (!firstSeen.has(a.id)) firstSeen.set(a.id,Date.now());
-    if (a.kind==='done' && lastKinds.get(a.id)!=='done' && (lastKinds.has(a.id)||demo)) {
-      saveShift(a,a.now==='Turn aborted' || a.now==='Stopped by you' ? 'Stopped' : 'Idle');
+    if (isIdle(a) && lastKinds.get(a.id)!=='done' && (lastKinds.has(a.id)||demo)) {
+      saveShift(a,a.reason==='failed' ? 'Failed' : a.reason==='stopped' || a.now==='Turn aborted' || a.now==='Stopped by you' ? 'Stopped' : 'Idle');
     }
-    lastKinds.set(a.id,a.kind);
+    // A finished turn hidden by listening is not recorded until the agent goes idle.
+    if (a.kind!=='done' || isIdle(a)) lastKinds.set(a.id,a.kind);
   }
 }
 function renderShifts() {
@@ -336,6 +343,7 @@ function renderProjects() {
     const plan=coverage.find(v=>projectKey(v)===p.key);
     p.active = p.members.filter(a=>state(a)===1).length;
     p.waiting = p.members.filter(a=>state(a)===0).length;
+    p.listening = p.members.filter(a=>state(a)===GROUP.listening).length;
     p.tokens = p.members.reduce((n,a)=>n+(a.tokens||0),0);
     p.cost = p.members.reduce((n,a)=>n+estCost(a),0);
     return `
@@ -343,21 +351,24 @@ function renderProjects() {
       <div class="proj-top">
         <b><span style="color:${projColor(p.name)}">■</span> ${esc(p.name)}</b>
         <button data-room="${esc(p.key)}">Enter room</button>
-        <button data-hp="${esc(p.cwd)}" data-hs="${[...p.sources][0]||'claude'}">+ Hire here</button>
+        <button data-hp="${esc(p.cwd)}" data-hs="${preferredProvider(p.cwd,[...p.sources][0])}">+ Hire here</button>
       </div>
       ${p.cwd ? `<div class="proj-path">${esc(p.cwd)}</div>` : ''}
       <div class="proj-stats">
-        ${p.cwd&&!demo?`<button data-memory="${esc(p.cwd)}" title="Review project notes and checkpoints">Memory</button>`:''}
+        ${p.cwd&&!demo?`<button data-memory="${esc(p.cwd)}" title="Review project notes and checkpoints">Memory</button>${bothProviders()?`<button data-bridge="${esc(p.cwd)}" title="Share tasks between Codex and Claude Code">Bridge</button>`:''}`:''}
         <span>${p.active} active</span>
         ${isWatched(p.cwd)?'<span class="verified">Auto checks on</span>':''}
+        ${p.listening ? `<span>${p.listening} listening</span>` : ''}
         ${p.waiting ? `<span style="color:#d64555">${p.waiting} waiting</span>` : ''}
         <span>${p.tokens?p.tokens.toLocaleString()+' latest tok':'–'}</span>
         ${p.cost?`<span title="Sum of available estimates. Claude reports latest usage.">Reported usage est. ${fmtCost(p.cost)}</span>`:''}
       </div>
       ${budgetLine(p.key)}
       ${plan?`<div class="check-receipt"><div><b>Change coverage · ${fmtTime(plan.ts)}</b><p>${esc(plan.summary)}</p></div><button data-coverage="${esc(p.key)}">Inspect</button></div>`:''}
-    </div>`}).join('') || `<div class="empty"><b>No projects remembered yet</b>Run a session or hire into a folder to track it here.</div>`;
+    </div>`}).join('') || `<div class="empty"><b>No projects yet</b>Add your project folder in Setup, or run a session there.<br><button data-setup>Open Setup</button></div>`;
+  $$('[data-setup]').forEach(b=>b.onclick=()=>showSetup());
   $$('[data-memory]').forEach(b=>b.onclick=()=>showMemory(b.dataset.memory));
+  $$('[data-bridge]').forEach(b=>b.onclick=()=>showBridge(b.dataset.bridge));
   $$('[data-room]').forEach(b=>b.onclick=()=>changeRoom(b.dataset.room));
   $$('[data-limit]').forEach(b=>b.onclick=()=>{
     const key=b.dataset.limit;
@@ -371,7 +382,7 @@ function renderProjects() {
   $$('[data-coverage]').forEach(b=>b.onclick=()=>showCoverage(coverage.find(v=>projectKey(v)===b.dataset.coverage)));
   $$('[data-hp]').forEach(b => b.onclick = () => {
     $('#hire').hidden = false; $('#bcast').hidden = true; $('#rules').hidden = true;
-    $('#hCwd').value = b.dataset.hp; $('#hSrc').value = b.dataset.hs;
+    $('#hCwd').value = b.dataset.hp; $('#hSrc').value = b.dataset.hs; hireChosen = true;
     syncHireProjects(); $('#hProj').value=''; $('#hTask').focus();
   });
 }
@@ -426,17 +437,21 @@ function checkAlerts() {
     }
   }
   previousLaunches=new Map(launches.map(job=>[job.key,job.status]));
-  const now = new Map(agents.map(a => [a.id, state(a)]));
+  // Keep what lies under a wait too, to tell news from a state that was only hidden.
+  const now = new Map(agents.map(a => [a.id, {s:state(a),under:agentStatus({...a,awaiting:false}).key}]));
   if (prevStates && alertMode > 0) for (const a of agents) {
-    const s = now.get(a.id);
-    if (a.job || s===3 || s == 1 || prevStates.get(a.id) === s || (s == 2 && !prevStates.has(a.id))) continue;
+    const {s,under} = now.get(a.id), before = prevStates.get(a.id);
+    if (a.job || s===GROUP.working || s===GROUP.listening || s===GROUP.quiet || before?.s===s) continue;
+    if (s===GROUP.finished && !before || before?.s===GROUP.listening && before.under===under) continue;
     chime(s == 0 ? [880,660,880] : [660,990], alertMode == 1 ? 0.07 : 0.035);
-    if (window.Notification && Notification.permission == 'granted') new Notification(`${agentName(a)} ${s==0?'needs you':'finished'}`, {body:`${a.project||''}: ${a.now}`, tag:a.id}).onclick = () => { focus(); sel = a.id; render(); };
+    if (window.Notification && Notification.permission == 'granted') new Notification(`${agentName(a)} ${s==0?'needs you':agentStatus(a).word.toLowerCase()}`, {body:`${a.project||''}: ${a.now}`, tag:a.id}).onclick = () => { focus(); sel = a.id; render(); };
   }
   prevStates = now;
 }
 
 $('#helpBtn').onclick = () => { $('#helpModal').hidden = !$('#helpModal').hidden; };
+const legend = $('#statusLegend');
+if (legend) legend.innerHTML = statusLegend();
 $('#helpClose').onclick = () => { $('#helpModal').hidden = true; };
 $('#helpModal').onclick = e => { if (e.target.id == 'helpModal') $('#helpModal').hidden = true; };
 window.addEventListener('keydown', e => {
@@ -459,7 +474,7 @@ window.addEventListener('keydown', e => {
   else if (e.key == '/') { e.preventDefault(); $('#search').focus(); }
   else if (e.key == 'h' || e.key == 'H') toggleDrawer('#hire');
   else if (e.key == 'b' || e.key == 'B') toggleDrawer('#bcast');
-  else if (e.key == 'd' || e.key == 'D') $('#demo').click();
+  else if ((e.key == 'd' || e.key == 'D') && !HOSTED) $('#demo').click();
   else if (e.key == 'a' || e.key == 'A') { if (waitingQueue().length && ['hire','rules','bcast'].every(id=>$('#'+id).hidden)) $('#appAllow').focus(); }
   else if (e.key == 'm' || e.key == 'M') { if (sel) $('#msg').focus(); }
   else if (e.key == '+' || e.key == '=') setZoom(zoom * 1.15);

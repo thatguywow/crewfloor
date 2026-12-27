@@ -20,6 +20,21 @@ jobs:
           ./tests/memory.ps1
       - name: Check local peer inbox
         run: node --no-warnings tests/peer.test.cjs
+      - name: Check the agent bridge with stand-in providers
+        shell: powershell
+        run: |
+          node --no-warnings tests/bridge.test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/bridge.ps1
+      - name: Check first setup from an empty profile
+        shell: powershell
+        run: |
+          node tests/setup.test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/setup.ps1
+      - name: Check agent status and listening detection
+        shell: powershell
+        run: ./tests/status.ps1
       - name: Check Claude connectivity with isolated fixtures
         shell: powershell
         run: ./tests/claude-interop.ps1

@@ -72,7 +72,7 @@ try {
   $script:nextDesktopCheck=[DateTime]::UtcNow.AddMinutes(2)
   $script:desktopRows['rollout-test.jsonl']=@{providerName='Rook';status='inProgress';item='commandExecution';edits=@('src/owned.js','src/OWNED.js');at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();started=0}
   $busy=Get-Agents | Where-Object source -eq 'codex'
-  Assert-Office ($busy.kind -eq 'run' -and $busy.customName -eq 'Rook') 'Desktop activity or identity lost'
+  Assert-Office ($busy.kind -eq 'run' -and $busy.title -eq 'Rook' -and $crewNames -contains $busy.customName) 'Desktop activity or identity lost'
   Assert-Office ($busy.edits.Count -eq 2 -and $busy.edits[0] -eq (Join-Path $repo 'src\owned.js')) 'Desktop edit metadata missing or duplicated'
   $script:desktopRows['rollout-test.jsonl'].status='completed'
   Assert-Office ((Get-Agents | Where-Object source -eq 'codex').kind -eq 'done') 'Completion not detected'
@@ -333,7 +333,8 @@ if ($body -match 'ONLY_IN_INFORMED') { 'includes history' }
       Assert-Office $reply.ok "Review failed to launch: $($reply.message)"
       Assert-Office ($launches[0].process.WaitForExit(8000)) 'CLI fixture timed out'
       if ($launches[0].process.ExitCode) { Write-Host ([IO.File]::ReadAllText($launches[0].path+'.err')) }
-      Update-Launches $agents
+      # On a busy PC the console helper can outlive the CLI for a moment. The server simply looks again.
+      for ($i=0;$i -lt 40 -and !$launches[0].closed;$i++) { Update-Launches $agents; if (!$launches[0].closed) { Start-Sleep -Milliseconds 250 } }
       $view=$launches[0].view
       Assert-Office ($view.status -eq 'Report ready' -and $view.report -match "$src fixture") "Missing $src report: $(ConvertTo-Json $view)"
       Assert-Office (($view.report -match 'includes history') -eq ($mode -eq 'informed')) 'Review context mismatch'

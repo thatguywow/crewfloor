@@ -1,3 +1,5 @@
+/* Scrollbars follow the theme. */
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 60%,var(--panel)) transparent}
 #hOut,.ctl-meta .badge,.app-hdr,#appWho{overflow-wrap:anywhere;white-space:normal}
 #hOut{min-width:0}
 *{box-sizing:border-box;margin:0}
@@ -32,6 +34,7 @@ h1{font-size:16px;font-weight:700;letter-spacing:.2px;white-space:nowrap}
 .pill .dot{width:7px;height:7px;border-radius:50%}
 .spacer{flex:1;min-width:8px}
 .hdr-group{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+header button{padding:4px 7px}
 button,select,input,textarea{font:inherit;color:inherit}
 button{
   background:var(--panel2);border:1px solid var(--line);border-radius:6px;
@@ -117,7 +120,7 @@ input:focus,select:focus,textarea:focus{outline:1px solid var(--accent);border-c
 .search-wrap input{width:100%}
 .aside-scroll{flex:1;overflow:auto;min-height:0}
 
-#approvals{
+#approvals{flex:none;
   background:color-mix(in srgb,var(--err) 11%,var(--panel));
   border-bottom:2px solid var(--err);padding:10px 12px;
 }
@@ -167,6 +170,11 @@ input:focus,select:focus,textarea:focus{outline:1px solid var(--accent);border-c
 .badge.claude{color:var(--claude);border-color:color-mix(in srgb,var(--claude) 55%,transparent)}
 .badge.local{color:#9877eb;border-color:#9877eb88}
 .badge.codex{color:var(--codex);border-color:color-mix(in srgb,var(--codex) 55%,transparent)}
+.badge.lead{color:var(--ink);border-color:var(--line)}
+.src-dot{flex:none;width:9px;height:9px;border-radius:50%;background:var(--claude)}
+.src-dot.codex{background:var(--codex)}
+.src-dot.local{background:#9877eb}
+.card-about{font-size:11.5px;color:var(--muted);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .badge.sub{color:#c99616;border-color:color-mix(in srgb,#c99616 55%,transparent)}
 .badge.branch{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
 .badge.cost{color:#239954;border-color:color-mix(in srgb,#239954 45%,transparent)}
@@ -189,6 +197,11 @@ input:focus,select:focus,textarea:focus{outline:1px solid var(--accent);border-c
 .card-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .card-title{display:flex;align-items:center;gap:6px;min-width:0}
 .card-title b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;white-space:nowrap}
+.st-icon{flex:none;width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.st-legend{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:6px 12px;list-style:none;padding:0;margin-top:8px;font-size:12px}
+.st-legend li{position:relative;display:flex;align-items:center;gap:7px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .card-now{font-size:12px;margin-top:3px;color:var(--ink)}
 .card-task{font-size:11.5px;color:var(--muted);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .card-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:5px;font-size:11px;color:var(--muted)}
@@ -273,14 +286,14 @@ main{background:radial-gradient(ellipse at 50% 54%,var(--panel2),var(--bg) 72%)}
 aside{overflow:auto}
 aside>*{flex-shrink:0}
 .aside-scroll{min-height:145px}
-#approvals:has(~.drawer:not([hidden])),#approvals:has(~#ctl:not([hidden])){max-height:28vh;overflow:auto}
+/* Shorten the preview, never the buttons that answer it. */
+#approvals:has(~.drawer:not([hidden])) :is(.app-cmd,.diff-box),#approvals:has(~#ctl:not([hidden])) :is(.app-cmd,.diff-box){max-height:11vh}
 #appReason{min-width:105px}
 #appDiff,.app-cmd{font-size:12px}
 .diff-add,.badge.cost,button.ok{color:var(--ok)}
 .diff-del,.app-hdr b,button.danger,.err-note{color:var(--err)}
 :root[data-look=loft]{--ok:#146438;--err:#a53242;--warn:#7c4c0c;--claude:#994222;--codex:#006956}
 :root[data-look=loft] :is(button.primary,button[aria-pressed=true]){color:white}
-:root[data-look=loft] .card-top>span{color:var(--ink)!important}
 button:disabled{opacity:.52;cursor:default}
 #floorNav select,#floorNav button,.hud-corner,#conn{box-shadow:0 2px 8px #0001}
 #projList b{overflow-wrap:anywhere;flex:1}

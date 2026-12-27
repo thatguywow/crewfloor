@@ -121,6 +121,9 @@ if ($name -eq 'parent') {
   }
   if ($child) { $child.Dispose() }
   if ((Split-Path $box -Leaf) -match '^Crewfloor launches [a-f0-9]{32}$' -and (Resolve-Path -LiteralPath $box).Path -eq $box) {
-    Remove-Item -LiteralPath $box -Recurse -Force
+    # A stopped process can hold its files a moment longer. Cleanup must not hide the first error.
+    for ($i=0;$i -lt 20 -and (Test-Path -LiteralPath $box);$i++) {
+      try { Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction Stop } catch { Start-Sleep -Milliseconds 250 }
+    }
   }
 }

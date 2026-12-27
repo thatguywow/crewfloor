@@ -42,8 +42,19 @@ if ($Uninstall) {
   return
 }
 
+# Say this first. Everything else works without Node, so it never stops the installation.
+. (Join-Path $PSScriptRoot 'node.ps1')
+$node = Get-NodeState
+$nodeReady = $node.state -eq 'ready'
+if (!$nodeReady) {
+  if ($node.state -eq 'old') { Write-Host "Node.js $($node.version) is too old." } else { Write-Host 'Node.js 24 was not found.' }
+  Write-Host 'Crewfloor will still show your agents, launch work and run local checks.'
+  Write-Host 'Only project notes and connecting Codex with Claude Code need it. You can add it later from https://nodejs.org.'
+  Write-Host ''
+}
+
 New-Item $to -ItemType Directory -Force | Out-Null
-foreach ($f in 'office.ps1', 'operations.ps1', 'git-jobs.ps1', 'local-checks.ps1', 'presence.ps1', 'workflow.ps1', 'memory.ps1', 'memory.cjs', 'peer.cjs', 'codex-status.cjs', 'tray.ps1', 'ui-assets.ps1', 'index.html', 'hook.ps1', 'hook-config.ps1', 'install-hooks.ps1', 'install.ps1') {
+foreach ($f in 'office.ps1', 'operations.ps1', 'git-jobs.ps1', 'local-checks.ps1', 'presence.ps1', 'workflow.ps1', 'node.ps1', 'memory.ps1', 'memory.cjs', 'peer.cjs', 'bridge.ps1', 'setup.ps1', 'bridge.cjs', 'bridge-connect.cjs', 'bridge-mcp.cjs', 'codex-status.cjs', 'tray.ps1', 'ui-assets.ps1', 'index.html', 'hook.ps1', 'hook-config.ps1', 'install-hooks.ps1', 'install.ps1') {
   Copy-Item (Join-Path $PSScriptRoot $f) $to -Force
 }
 . (Join-Path $PSScriptRoot 'ui-assets.ps1')
@@ -68,6 +79,11 @@ Write-Host "Start menu: Crewfloor. Run at sign-in: $(Test-Path -LiteralPath $lin
 
 if (-not $NoLaunch) {
   Start-Process powershell.exe -ArgumentList $s.Arguments -WindowStyle Hidden
+  $running = $false
+  for ($i = 0; $i -lt 20 -and !$running; $i++) {
+    try { $running = (Invoke-RestMethod 'http://127.0.0.1:8787/health' -TimeoutSec 2).ok } catch { Start-Sleep -Milliseconds 500 }
+  }
+  if (!$running) { Write-Warning 'Crewfloor is installed but did not answer yet. Open it from the Start menu. Details are in .agent-office\server.log in your user folder.' }
 }
 
 $hasClaude = [bool](Get-Command claude -ErrorAction SilentlyContinue)
@@ -76,4 +92,5 @@ Write-Host ''
 Write-Host 'Crewfloor installed -> http://127.0.0.1:8787'
 Write-Host "  Claude CLI on PATH: $hasClaude"
 Write-Host "  Codex CLI on PATH:  $hasCodex"
-Write-Host '  Next steps: in Codex type /hooks and trust Crewfloor hooks; restart open sessions; press "Alerts" in the page.'
+Write-Host "  Node.js (optional):  $nodeReady"
+Write-Host '  Next: open Setup in Crewfloor. It checks this PC and names the next step. One provider is enough.'

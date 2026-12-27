@@ -3,7 +3,11 @@
 ## Continuity and integration
 
 - Validate project memory and handoffs in both directions with independent CLI sessions. Record which results came from fixtures. Keep saved notes opt-in for each handoff and out of fresh-eyes reviews.
-- After that, finish message receipts, package a standalone interactive demo with live endpoints disabled, and consider opt-in overseer suggestions after a run. Show scope and expected provider usage before requesting any paid review.
+- Show the last few events and what is blocking an agent on its card, with a direct way to the decision.
+- Keep finished sessions visible for longer. They now leave the floor after 30 minutes, even if nobody has looked at them.
+- Remember edits across turns, so a warning about a shared file survives a new prompt.
+- Start several agents at once, each in its own worktree.
+- Try packaging the hooks and the bridge as a provider plugin, beside the current project files.
 - Before a stable release, exercise upgrade and rollback with an existing workflow, hooks, tray shortcut and database. Keep the prior stable release available.
 
 ## First priority
@@ -26,4 +30,4 @@
 - **Longer shift history.** Offer opt-in local retention with an expiry, a clear-history action and a metadata-only default. Avoid storing commands, prompts and diff bodies by default.
 - **Room customization.** Let users move plants, rugs and desk groups. Validate routes from the entrance to every seat before accepting a layout.
 - **WSL discovery.** Start with read-only, explicitly selected distributions and home folders. Label Windows and Linux paths separately. Verify hook delivery before presenting controls.
-- **Release packaging.** Choose a license with the repository owner, capture demo-only screenshots and publish checksummed releases. Keep the listener on loopback. Review authentication and transport separately before considering remote approvals.
+- **Release packaging.** Test the real download on a clean Windows PC and publish checksummed releases. Keep the listener on loopback. Review authentication and transport separately before considering remote approvals.

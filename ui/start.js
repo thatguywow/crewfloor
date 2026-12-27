@@ -7,7 +7,7 @@ async function poll() {
     if (demo) {
       agents = fakeAgents();
       projects = [{source:'claude',cwd:'C:\\Projects\\agent-office'},{source:'codex',cwd:'C:\\Projects\\webapp-api'}];
-      connEl.className = 'demo'; connTxt.textContent = 'Demo mode';
+      connEl.className = 'demo'; connTxt.textContent = HOSTED ? 'Online demo · simulated agents' : 'Demo mode';
     } else {
       if (!TOKEN) throw new Error('pair');
       const r = await fetch('/state',{headers:{'X-Office-Token':TOKEN}});
@@ -30,8 +30,12 @@ async function poll() {
         launches=[].concat(j.launches||[]); integration=j.integration||{}; trayActive=!!j.tray;
         if (j.rules) rules = j.rules;
         if (j.clis) clis = j.clis;
+        cliStatus = j.cliStatus||{};
+        Object.assign(readiness,j.readiness);
+        if (!$('#hire').hidden) updateCliWarn();
         if (j.version) $('#ver').textContent = 'v' + j.version;
         lastHook = j.lastHook || null;
+        offerSetup();
         connEl.className = '';
         connTxt.textContent = `Live · ${agents.length} in office`;
       }
@@ -51,6 +55,7 @@ async function poll() {
 }
 
 $('#demo').onclick = () => {
+  if (HOSTED && demo) { open(REPO,'_blank','noopener'); return; }
   demo = !demo;
   ++diffRequest; $('#hLimit').value='0'; $('#hLimit').disabled=demo; $('#limitNote').hidden=true;
   history.replaceState(null,'',location.pathname+(demo?'#demo':''));

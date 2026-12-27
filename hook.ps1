@@ -64,14 +64,21 @@ function Take($f) {
 }
 
 # Atomically claim this batch. New messages go into a new queue file.
-function Receive-OfficeMessage {
+function Receive-OfficeMessage([switch]$Notice) {
+  if ($Notice -and $Probe) { return }
   if ($Probe) { return Take "$k.msg" }
-  if (!(Test-Path -LiteralPath "$k.msg")) { return }
+  $path=if ($Notice) { "$k.notice" } else { "$k.msg" }
+  if (![IO.File]::Exists($path)) { return }
   $message=$null
   $batch="$k.$([guid]::NewGuid().ToString('N')).reading"
-  try { [IO.File]::Move("$k.msg",$batch) } catch { return }
+  try { [IO.File]::Move($path,$batch) } catch { return }
   try {
     $sent=[IO.File]::GetLastWriteTimeUtc($batch)
+    if ($Notice) {
+      # Automatic hints have no user delivery receipt and never extend a turn.
+      if ($sent -gt [DateTime]::UtcNow.AddMinutes(-5)) { return [IO.File]::ReadAllText($batch,[Text.Encoding]::UTF8).Trim() }
+      return
+    }
     $outcome='Expired'
     if ($sent -gt [DateTime]::UtcNow.AddMinutes(-30)) {
       $message=[IO.File]::ReadAllText($batch,[Text.Encoding]::UTF8).Trim()
@@ -228,7 +235,10 @@ if ($e -eq 'UserPromptSubmit') {
     Say @{ continue = $false; stopReason = $why
       hookSpecificOutput = @{ hookEventName = $e; permissionDecision = 'deny'; permissionDecisionReason = $why } }
   }
+} elseif ($e -eq 'Interrupt') {
+  [IO.File]::Delete("$k.notice")
 } elseif ($e -eq 'Stop') {
+  [IO.File]::Delete("$k.notice")
   $m = $null
   if (Test-Path "$k.fire") {
     Remove-Item "$k.fire", "$k.msg" -Force
@@ -244,8 +254,13 @@ if ($e -eq 'UserPromptSubmit') {
   }
 } elseif ($e -like 'PostToolUse*') {
   $m = Receive-OfficeMessage
-  if ($m) {
-    Say @{ hookSpecificOutput = @{ hookEventName = $e; additionalContext = "The user sent this from their Crewfloor dashboard: $m" } }
+  $notice = Receive-OfficeMessage -Notice
+  if ($m -or $notice) {
+    $context=@(
+      if ($notice) { $notice }
+      if ($m) { "The user sent this from their Crewfloor dashboard: $m" }
+    ) -join "`n`n"
+    Say @{ hookSpecificOutput = @{ hookEventName = $e; additionalContext = $context } }
   }
 }
 exit 0

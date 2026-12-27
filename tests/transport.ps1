@@ -57,7 +57,14 @@ try {
   try { $null=Invoke-RestMethod "$base/connect" -Method Post -Headers $pair } catch { $code=[int]$_.Exception.Response.StatusCode }
   if ($code -ne 403) {throw 'Pairing should be one-time'}
   $headers=@{'X-Office-Token'=$ticket.token}
-  if (!(Invoke-RestMethod "$base/state" -Headers $headers).version) {throw 'Authenticated state missing'}
+  $snapshot=Invoke-RestMethod "$base/state" -Headers $headers
+  if (!$snapshot.version) {throw 'Authenticated state missing'}
+  foreach ($provider in 'claude','codex') {
+    $availability=$snapshot.cliStatus.$provider
+    if ($availability -notin 'found','desktop','missing' -or $snapshot.clis.$provider -ne ($availability -eq 'found') -or $snapshot.readiness.$provider.status -ne $availability) {
+      throw "Inconsistent CLI detection for $provider"
+    }
+  }
   $request=@{action='memory';op='save';cwd=$box;kind='Note';source='user';days=7;title='Local note';body='hidden checkpoint fixture'} | ConvertTo-Json -Compress
   $code=200
   try { $null=Invoke-RestMethod "$base/cmd" -Method Post -Body $request } catch { $code=[int]$_.Exception.Response.StatusCode }

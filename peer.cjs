@@ -16,10 +16,10 @@ function requireInput(test,reason) {
 function exchange(dir,cwd,actor,op,value,now=Date.now()) {
   const project=projectKey(cwd);
   requireInput(['codex','claude'].includes(actor),'Choose codex or claude as your own role.');
-  requireInput(['inbox','post','ack','sent','cancel'].includes(op),'Choose inbox, post, ack, sent or cancel.');
+  requireInput(['inbox','queued','post','ack','sent','cancel'].includes(op),'Choose inbox, queued, post, ack, sent or cancel.');
   const peer=actor==='codex'?'claude':'codex';
   const file=path.join(dir,'peer.sqlite');
-  const readOnly=op==='inbox'||op==='sent';
+  const readOnly=['inbox','queued','sent'].includes(op);
   const {DatabaseSync}=require('node:sqlite');
   if (op==='post') {
     requireInput(typeof value==='string' && value.trim() && value.length<=1200 && !value.includes('\0'),
@@ -37,6 +37,9 @@ function exchange(dir,cwd,actor,op,value,now=Date.now()) {
       // Opening the inbox does not acknowledge messages. Expose one short batch.
       const items=op==='inbox'
         ? db.prepare("SELECT id,sender,created,body FROM updates WHERE project=? AND sender=? AND status='queued' AND created>? ORDER BY created,rowid LIMIT 8").all(project,peer,now-day)
+        // Every pending ID without text, so a full batch cannot hide newer messages.
+        : op==='queued'
+        ? db.prepare("SELECT id FROM updates WHERE project=? AND sender=? AND status='queued' AND created>? ORDER BY created,rowid").all(project,peer,now-day)
         : db.prepare("SELECT id,created,changed,CASE WHEN status='queued' AND created<=? THEN 'expired' ELSE status END AS status FROM updates WHERE project=? AND sender=? AND created>? ORDER BY created DESC,rowid DESC LIMIT 40").all(now-day,project,actor,now-7*day);
       return {ok:true,items};
     }

@@ -140,10 +140,25 @@ try {
   $c=$cards | Where-Object id -eq $child
   $s=$cards | Where-Object id -eq $second
   Test-Case ($cards.Count -eq 3 -and @($cards | Where-Object source -ne 'claude').Count -eq 0) 'Three Claude sessions discovered'
-  Test-Case ($l.customName -eq 'Harbor' -and !$l.sub) 'Named lead keeps its provider name' $l.customName
-  Test-Case ($s.customName -eq "Claude $($s.sessionKey.Substring($s.sessionKey.Length-6))") 'Unnamed lead gets a stable Claude label' $s.customName
+  Test-Case ($l.title -eq 'Harbor' -and !$l.sub -and $crewNames -contains $l.customName) 'A lead gets a crew name, with the chat title under it' $l.customName
+  Test-Case ($crewNames -contains $s.customName -and !$s.title -and $s.customName -ne $l.customName) 'An unnamed chat gets its own crew name' $s.customName
+  $names="$($l.customName) $($s.customName)"; $meta=Load-Meta
+  Test-Case ("$((Get-Card $lead).customName) $((Get-Card $second).customName)" -eq $names) 'Crew names survive a restart' $names
   Test-Case ($c.sub -and $c.parentId -eq $leadId -and $c.sessionKey -ne $l.sessionKey -and $c.customName -eq 'Birch') 'Child has its own identity and parent' $c.customName
   Test-Case ($l.project -eq $s.project -and $l.cwd -eq $one -and $s.cwd -eq $two) 'Same basename stays two folders'
+  # Helpers of one lead must be told apart by their job, not by an ID.
+  $titled=Join-Path (Split-Path $child) 'agent-b1b2c3d4e5f60718.jsonl'
+  $titleFile=$titled -replace '\.jsonl$','.meta.json'
+  Write-Session $titled @((New-Prompt $one 'Titled child' @{isSidechain=$true;agentId='b1b2c3d4e5f60718'}))
+  $helperName=(Get-Card $titled).customName
+  Test-Case ($crewNames -contains $helperName -and !(Get-Card $titled).title) 'A helper without a title still has a crew name' $helperName
+  [IO.File]::WriteAllText($titleFile,'',$plain)
+  $null=Get-Card $titled
+  [IO.File]::WriteAllText($titleFile,'{broken',$plain)
+  Test-Case (!(Get-Card $titled).title) 'An unreadable title file is ignored'
+  [IO.File]::WriteAllText($titleFile,'{"agentType":"general-purpose","description":"Check  the login\nflow"}',$plain)
+  Test-Case ((Get-Card $titled).title -eq 'Check the login flow' -and (Get-Card $titled).customName -eq $helperName -and (Get-Card $titled).parentId -eq $leadId) 'The job of a helper appears under its unchanged name' (Get-Card $titled).title
+  [IO.File]::Delete($titled); [IO.File]::Delete($titleFile)
 
   $shared=New-LeadPath 'one-client'
   Write-Session $shared @(
@@ -162,7 +177,7 @@ try {
     (New-Prompt $one 'Sidechain task' ($side+@{agentName='Intruder'}))
   )
   $a=Get-Card $sharedNamed
-  Test-Case ($a.customName -eq 'Quarry') 'G1 Sidechain row cannot rename the lead' "named $($a.customName)"
+  Test-Case ($a.title -eq 'Quarry') 'G1 Sidechain row cannot rename the lead' "titled $($a.title)"
 
   $odd=Join-Path $box 'subagents'
   $null=New-Item $odd -ItemType Directory
@@ -174,13 +189,13 @@ try {
   $long=New-LeadPath 'one-client'
   $rows=@(@{type='agent-name';agentName='Longview'}; (New-Prompt $one 'Long task'))
   Write-Session $long $rows
-  Require ((Get-Card $long).customName -eq 'Longview') 'long session was not named'
+  Require ((Get-Card $long).title -eq 'Longview') 'long session was not titled'
   $pad='x'*4000
   Write-Session $long ($rows+@(1..75 | ForEach-Object { New-ToolResult $one $pad })) 5
   Require ((Get-Item $long).Length -gt 262144) 'long session is too short'
   $a=Get-Card $long
   Test-Case ($a.task -eq 'Long task') 'Task survives after it leaves the transcript tail'
-  Test-Case ($a.customName -eq 'Longview') 'G3 Lead name survives after it leaves the transcript tail' "named $($a.customName)"
+  Test-Case ($a.title -eq 'Longview') 'G3 Lead title survives after it leaves the transcript tail' "titled $($a.title)"
   # Large bookkeeping rows can fill the tail and push out every conversation row.
   $rows=@((New-Prompt $one 'Quiet ending'); (New-Reply $one 'All finished' (New-Usage 1 1 1 1)))
   $buried=New-LeadPath 'one-client'
@@ -344,12 +359,27 @@ try {
   $env:LOCALAPPDATA=Join-Path $box 'local'
   $env:Path=Join-Path $env:SystemRoot 'System32'
   function Add-Exe($path) { $null=[IO.Directory]::CreateDirectory((Split-Path $path)); [IO.File]::WriteAllText($path,'') }
+  # Keep the saved PATH of the PC running the tests out of the results.
+  $savedDirs=@()
+  function Get-SavedPath { $savedDirs }
   $script:nextCheck=[DateTime]::MinValue
   $desktopCopy="$env:LOCALAPPDATA\Claude-Data\claude_fixture\claude-code\2.1.358\0123456789ab\claude.exe"
   Add-Exe $desktopCopy
   Test-Case ((Get-OfficeIntegration).claude -match '5/5' -and !(Find-Cli 'claude')) 'Desktop app alone gives working hooks and no launchable CLI'
+  Test-Case ((Get-CliStatus 'claude') -eq 'desktop' -and (Get-CliStatus 'codex') -eq 'missing') 'Desktop-only Claude is reported separately from a missing CLI'
   $reply=Act @{action='hire';source='claude';cwd=$one;text='fixture';worktree=$true}
-  Test-Case ($reply -like 'Could not find*' -and !(Get-ChildItem (Split-Path $one) | Where-Object Name -like 'client-*')) 'Missing CLI stops a hire before creating a worktree'
+  Test-Case ($reply -like 'Claude Desktop detected*' -and !(Get-ChildItem (Split-Path $one) | Where-Object Name -like 'client-*')) 'Missing CLI stops a hire before creating a worktree'
+  Test-Case ((Run 'claude' $one '' 'fixture') -eq $desktopOnly) 'Normal hire explains the same desktop-only state'
+  $privateDir=Split-Path $desktopCopy
+  $env:Path+=";$privateDir"
+  Test-Case (!(Find-Cli 'claude')) 'Ignores the private desktop executable even on process PATH'
+  $env:Path=Join-Path $env:SystemRoot 'System32'
+  $savedDirs=@('relative',$privateDir,"$box\empty")
+  $null=[IO.Directory]::CreateDirectory("$box\empty\claude.exe")
+  Test-Case (!(Find-Cli 'claude')) 'Skips private desktop copies and directories named claude.exe on saved PATH'
+  $savedDirs+='"'+$box+'\later install"'
+  Add-Exe "$box\later install\claude.exe"
+  Test-Case ((Find-Cli 'claude') -eq "$box\later install\claude.exe" -and (Get-CliStatus 'claude') -eq 'found') 'Finds an install added to the saved PATH after startup' (Find-Cli 'claude')
   # Lowest priority first, so each install has to win over the ones already present.
   foreach ($path in "$box\.local\bin\claude.exe","$env:LOCALAPPDATA\Microsoft\WinGet\Links\claude.exe","$env:APPDATA\npm\claude.cmd") {
     Add-Exe $path
@@ -357,7 +387,7 @@ try {
   }
   $onPath=Join-Path $box 'custom bin\claude.exe'
   Add-Exe $onPath
-  $env:Path+=';'+(Split-Path $onPath)
+  $env:Path+=";$privateDir;"+(Split-Path $onPath)
   Test-Case ((Find-Cli 'claude') -eq $onPath) 'PATH wins over standard folders' (Find-Cli 'claude')
   foreach ($name in 'APPDATA','LOCALAPPDATA','Path') { [Environment]::SetEnvironmentVariable($name,$savedEnv[$name]) }
 

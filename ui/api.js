@@ -63,7 +63,7 @@ function demoCmd(body) {
   }
   if (body.action == 'rename' && a) {
     if (body.name) demoNames.set(a.id, body.name); else demoNames.delete(a.id);
-    a.customName = body.name || '';
+    if (body.name) a.customName = body.name; else poll();
 
     render(); return { message:body.name ? `Renamed to ${body.name} (demo).` : 'Reset name (demo).' };
   }
@@ -115,7 +115,7 @@ async function act(d) {
   else if (d != 'allow' && d != 'deny') {
     if (!text) { $('#out').textContent = 'Type a message first.'; return; }
     if (d == 'switch') text = 'Stop your current task and switch to this instead: ' + text;
-    if (a.kind == 'done') {
+    if (canRestart(a)) {
       if (!demo && !confirm(`Restart ${nm} in the background? Close its terminal first.`)) return;
       action = 'resume';
     } else action = 'msg';
@@ -163,7 +163,7 @@ $('#diffModal').onclick = e => { if (e.target.id == 'diffModal') $('#diffModal')
 
 $('#renameBtn').onclick = async () => {
   const a = agents.find(x => x.id == sel); if (!a) return;
-  const next = prompt('Office alias only. Leave blank to follow the provider name.', a.customName || agentName(a));
+  const next = prompt('Name shown in this office. Leave blank to go back to the crew name.', agentName(a));
   if (next === null) return;
   toast(await cmd({id:a.id, action:'rename', name:next.trim()}));
   if (!demo) poll();
