@@ -49,8 +49,14 @@ try {
   if ($code -ne 403) { throw 'Anonymous state access' }
   # A second launch should ask the original server to pair a tab.
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $fixture -Port $port
-  for ($i=0;$i -lt 40 -and !(Test-Path "$box\paired.txt");$i++) { Start-Sleep -Milliseconds 50 }
-  $pair=@{'X-Office-Pair'=[IO.File]::ReadAllText("$box\paired.txt")}
+  # The original server creates this file, then writes to it. Wait for the full code.
+  $pairCode=''
+  for ($i=0;$i -lt 100 -and $pairCode -notmatch '^[0-9a-f]{32}$';$i++) {
+    try { $pairCode=[IO.File]::ReadAllText("$box\paired.txt") } catch { }
+    Start-Sleep -Milliseconds 50
+  }
+  if ($pairCode -notmatch '^[0-9a-f]{32}$') { throw 'The original server did not offer a pairing code' }
+  $pair=@{'X-Office-Pair'=$pairCode}
   $ticket=Invoke-RestMethod "$base/connect" -Method Post -Headers $pair
   if (!$ticket.token -or $html.Contains($ticket.token)) { throw 'Pairing failed' }
   $code=200
