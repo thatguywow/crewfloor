@@ -31,6 +31,7 @@ function Start-Fixture($name,$mode='',$minutes=0) {
 function Wait-LaunchClosed($job) {
   for ($i=0;$i -lt 100 -and !$job.closed;$i++) { Update-Launches @(); Start-Sleep -Milliseconds 50 }
   Assert-Launch $job.closed "Process not closed: $($job.view | ConvertTo-Json)"
+  for ($i=0;$i -lt 100 -and $job.leftover;$i++) { Start-Sleep -Milliseconds 50; Update-Launches @() }
   foreach ($suffix in '','.err','.out') {
     Assert-Launch (![IO.File]::Exists($job.path+$suffix)) 'Launch files retained'
   }
@@ -95,6 +96,14 @@ if ($name -eq 'parent') {
   Assert-Launch (!(Stop-OfficeLaunch @{key=$normal.view.key}).ok) 'Completed process still cancellable'
   Wait-LaunchClosed $normal
   Assert-Launch ($normal.view.status -eq 'Report ready' -and $normal.view.report -eq 'fixture normal' -and !$normal.view.canCancel) 'Review output or completion lost'
+  # Files that something still holds are removed on a later pass.
+  $held="$box\held.prompt"
+  [IO.File]::WriteAllText($held,'x'); [IO.File]::WriteAllText("$held.out",'x')
+  $lock=[IO.File]::Open("$held.out",'Open','Read','Read')
+  $late=@{path=$held}
+  try { Clear-LaunchFiles $late; Assert-Launch ($late.leftover -and ![IO.File]::Exists($held)) 'Held file not noticed' } finally { $lock.Dispose() }
+  Clear-LaunchFiles $late
+  Assert-Launch (!$late.leftover -and ![IO.File]::Exists("$held.out")) 'Held file kept after release'
   $failed=Start-Fixture 'failure'
   Wait-LaunchClosed $failed
   Assert-Launch ($failed.view.status -eq 'Failed' -and $failed.view.exitCode -eq 3 -and $failed.view.hint -match 'sign-in' -and $failed.view.hint -notmatch 'private') 'Failure details not redacted'

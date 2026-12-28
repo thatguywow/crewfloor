@@ -362,9 +362,17 @@ function Stop-OfficeLaunch($q) {
   return @{ok=$false;message='This launch is unavailable or cannot be cancelled.'}
 }
 
+# Prompts and output must not stay on disk. A program that was just stopped can hold them a moment longer, so try again later.
+function Clear-LaunchFiles($job) {
+  $job.leftover=$false
+  foreach ($suffix in '','.out','.err','.paths') {
+    try { [IO.File]::Delete($job.path+$suffix) } catch { $job.leftover=$true }
+  }
+}
 function Update-Launches($agents) {
   foreach ($job in $launches) {
     $v = $job.view
+    if ($job.leftover) { Clear-LaunchFiles $job }
     $age = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse($v.started)).TotalSeconds
     if ($job.closed -and ($v.mode -or $v.agentId -or $age -gt 120)) { continue }
     $output = "$($job.path).out"
@@ -462,9 +470,7 @@ function Update-Launches($agents) {
       [void](Save-Workflow)
       Add-Activity 'launch' $v.source $v.status (Split-Path $v.cwd -Leaf) $v.source
       # Clean only the generated input and output files for this completed process.
-      foreach ($suffix in '','.out','.err','.paths') {
-        try { [IO.File]::Delete($job.path+$suffix) } catch {}
-      }
+      Clear-LaunchFiles $job
     } catch { $v.hint = 'Unable to read process status.' }
   }
 }
