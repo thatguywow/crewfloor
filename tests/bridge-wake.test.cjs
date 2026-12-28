@@ -151,5 +151,5 @@ async function realProcesses() {
   try {
     choosing(); proof(); limitsHold(); approvedRun(); finding(); await realProcesses();
     console.log('Passed waking Codex: choice of chat, one notice at a time, proof before relying on it, limits, approved runs, finding the program and separate processes.');
-  } finally { fs.rmSync(tmp,{recursive:true,force:true,maxRetries:5,retryDelay:200}); }
+  } finally { fs.rmSync(tmp,{recursive:true,force:true,maxRetries:10,retryDelay:200}); }
 })().catch(error=>{ console.error(error); process.exitCode=1; });

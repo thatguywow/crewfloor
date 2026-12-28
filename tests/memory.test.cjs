@@ -103,5 +103,5 @@ try {
   }
   console.log('Passed memory scoping, persistence, CLI, Unicode, validation, expiry, version conflicts and deletion.');
 } finally {
-  fs.rmSync(dir,{recursive:true,force:true});
+  fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});
 }

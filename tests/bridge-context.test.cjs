@@ -99,4 +99,4 @@ try {
   fs.mkdirSync(cwd,{recursive:true}); fs.mkdirSync(dir);
   paths(); edits(); story();
   console.log('Passed changed files, project limits, clean-up, counts in the first notice, catching up, decisions with their commit and saved notes.');
-} finally { fs.rmSync(tmp,{recursive:true,force:true,maxRetries:5,retryDelay:200}); }
+} finally { fs.rmSync(tmp,{recursive:true,force:true,maxRetries:10,retryDelay:200}); }

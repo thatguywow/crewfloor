@@ -97,5 +97,5 @@ async function alone() {
 }
 (async()=>{
   try { files(); await alone(); console.log('Passed the standalone plugin: identical files, connect switch, hooks, server, project lookup and waking, without the app.'); }
-  finally { fs.rmSync(tmp,{recursive:true,force:true,maxRetries:5,retryDelay:200}); }
+  finally { fs.rmSync(tmp,{recursive:true,force:true,maxRetries:10,retryDelay:200}); }
 })().catch(error=>{ console.error(error); process.exitCode=1; });

@@ -496,16 +496,18 @@ function panel() {
   const started=vm.runInNewContext('const providerName=s=>s;'+code.slice(code.indexOf('function startedText'),code.indexOf('\n}\n',code.indexOf('function startedText'))+3)+'\nstartedText');
   // Three agents: one line each, every pair to choose from, and no approval for an agent Crewfloor cannot start.
   const crew=['codex','claude','opencode'], three={...upToDate,crew,configured:{codex:true,claude:true,opencode:true,wake:true}};
-  assert.equal(crew.filter(s=>html(three).includes(`<b>${s}</b>`)).length,3); assert.match(html(three),/Connected agents: codex, claude and opencode/); assert.match(html(three),/claude and opencode always listen in/);
+  assert.equal(crew.filter(s=>html(three).includes(`<b>${s}</b>`)).length,3); assert.equal(html(three).match(/data-crew=/g).length,3,'one list of agents, not two'); assert.equal(html(three).match(/data-crew="\w+" checked/g).length,3); assert.equal(html(upToDate).match(/data-crew="\w+" checked/g).length,2); assert.equal(html(three).match(/Listens in the background/g).length,2);
   assert.match(html({...three,configured:{...three.configured,opencode:false}}),/id="bridgeConnect"/);
   const pairs=vm.runInNewContext('const providerName=s=>s;'+code.slice(code.indexOf('const allAgents'),code.indexOf('const wakeNote'))+'\npairOptions');
   const suggest=vm.runInNewContext('const providerName=s=>s;'+code.slice(code.indexOf('const allAgents'),code.indexOf('const wakeNote'))+'\nsuggestCrew'), fresh={enabled:false,seen:{},crew:['codex','claude']};
   for (const [r,used,openCode,want] of [[fresh,['claude'],true,'claude,opencode'],[fresh,['codex','user'],true,'codex,opencode'],[fresh,['codex','claude'],true,'codex,claude'],[fresh,['claude'],false,'codex,claude'],[{...fresh,enabled:true},['claude'],true,'codex,claude'],[{...fresh,crew},['claude'],true,'codex,claude,opencode']])
     assert.equal(Array.from(suggest(r,used,openCode)).join(),want);
   assert.deepEqual([pairs(crew),pairs(['codex','claude']),pairs(['codex','opencode']),pairs(['codex']),pairs([])].map(t=>[...t.matchAll(/value="([^"]+)"/g)].map(m=>m[1])),[['claude:all','codex:all','opencode:all'],['claude:codex','codex:claude'],['codex:opencode','opencode:codex'],[],[]]);
-  assert.match(say('claude',true,60000,false,true),/Listens again after your next message/); assert.doesNotMatch(say('codex',true,60000,false,false),/Listens/);
+  const task={id:'t',title:'Old',lead:'codex',worker:'claude',state:'approved',brief:'b'}, folded=html({...upToDate,tasks:[{...task,title:'New',state:'offered',waiting_for:'claude'},task]});
+  assert.match(folded,/New[^]*Finished tasks · 1<[^]*Old/); assert.doesNotMatch(html(upToDate),/Finished tasks/);
+  assert.match(html({...three,listening:{opencode:true}}),/<b>opencode<\/b><span class="verified">Listening now/);
   const alone={...three,crew:['claude','opencode'],configured:{claude:true,opencode:true,codex:false,wake:true}};
-  assert.doesNotMatch(html(alone),/id="standby"|bridgeConnect|<b>codex/);
+  assert.doesNotMatch(html(alone),/id="standby"|bridgeConnect|data-crew="codex" checked/);
   const job={title:'t',lead:'claude',worker:'opencode',state:'offered',waiting_for:'opencode'};
   assert.doesNotMatch(html({...three,tasks:[job]}),/data-approve/); assert.match(html({...three,tasks:[{...job,state:'submitted',waiting_for:'claude'}]}),/data-approve/);
   assert.match(started({worker:'codex',heard:true}),/listening and takes it now/);
@@ -528,7 +530,7 @@ function panel() {
   for (const role of both) {
     assert.match(say(role,false,1000,false),/^No current .*last used/);
     assert.match(say(role,true,1000,false),/^Set up · last used/);
-    assert.match(say(role,true,undefined,false),/^Ready\. Restart/);
+    assert.match(say(role,true,undefined,false),/^Restart it in this folder/);
     assert.match(say(role,false,1000,true),/^Listening/);
     for (const args of [[false,1000],[true,1000],[true],[false]]) assert(!/connected/i.test(say(role,...args)),'past use is not a live connection');
   }
@@ -694,5 +696,5 @@ async function waitLimits() {
     assert.equal(direct('connect',{CREWFLOOR_RUN:''}).changed.length,3);
     assert.equal(direct('disconnect',{CREWFLOOR_RUN:''}).changed.length,3);
     console.log('Passed bridge connection files, opt-in, automatic receipts, notices, hands-free handoffs led by each provider, run limits, protocol and separate server processes.');
-  } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+  } finally { fs.rmSync(tmp,{recursive:true,force:true,maxRetries:10,retryDelay:200}); }
 })().catch(error=>{ console.error(error); process.exitCode=1; });

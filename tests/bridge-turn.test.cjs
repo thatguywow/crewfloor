@@ -493,5 +493,5 @@ async function realProcess() {
     await listening(); await raceForOne();
     await realProcess();
     console.log('Passed connected folder lookup, local settings, turn endings, standby choices, wake-ups, user messages, dashboard starts and real background listeners.');
-  } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+  } finally { fs.rmSync(tmp,{recursive:true,force:true,maxRetries:10,retryDelay:200}); }
 })().catch(error=>{ console.error(error); process.exitCode=1; });

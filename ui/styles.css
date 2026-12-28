@@ -325,10 +325,23 @@ dialog :is(select,textarea){width:100%;padding:8px}
 dialog textarea{resize:vertical}
 dialog .review-actions{justify-content:flex-end;margin-top:15px}
 dialog .rule-row{display:flex;padding:10px;gap:9px}
+.crew-row{padding:7px 0;border-bottom:1px solid var(--line)}
+.crew-row:last-child{border:0}
+dialog .crew-row label{display:flex;align-items:center;gap:8px;margin:0;cursor:pointer}
+.crew-row input{flex:none;margin:0}
+.crew-row b{white-space:nowrap}
+.crew-row span{margin-left:auto;text-align:right;line-height:1.45}
+.crew-row span:not(.verified){color:var(--muted)}
+.crew-row p{margin:3px 0 0 21px}
+dialog .crew-row select{width:auto;max-width:75%;padding:2px 4px;font-size:12px}
+.lead-row{display:flex;gap:8px;margin-bottom:12px}
+.lead-row select{flex:1;min-width:0}
 .review-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
 .review-pair>div{min-width:0;overflow-wrap:anywhere}
 .report-text{white-space:pre-wrap;font:13px/1.55 "Segoe UI",sans-serif;overflow-wrap:anywhere}
 #reviewNotice{color:var(--err);margin-top:5px}
+/* Stays in view in a long panel. */
+#reviewNotice:not(:empty){position:sticky;bottom:-18px;padding:9px 0;background:var(--panel)}
 #conn{cursor:pointer}
 #conn:hover{border-color:var(--accent)}
 #tReview.ready{background:var(--accent);color:var(--bg)}

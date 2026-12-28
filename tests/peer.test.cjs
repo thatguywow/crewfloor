@@ -67,4 +67,4 @@ try {
     assert.equal(run(['claude','sent']).items[0].status,'acknowledged');
   }
   console.log('Passed peer inbox isolation, separate CLI processes, Unicode, expiry, cancellation and explicit acknowledgement.');
-} finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+} finally { fs.rmSync(tmp,{recursive:true,force:true,maxRetries:10,retryDelay:200}); }
