@@ -7,7 +7,7 @@ const assert=require('node:assert/strict');
 const {spawn,spawnSync}=require('node:child_process');
 const {agent,office,nearestLinked,limits}=require('../bridge.cjs');
 const {connect,disconnect,configured}=require('../bridge-connect.cjs');
-const {turnEnd,claimWake,listen,interactive,caps}=require('../bridge-turn.cjs');
+const {turnEnd,promptStart,hook,claimWake,listen,interactive,caps}=require('../bridge-turn.cjs');
 
 const tmp=fs.mkdtempSync(path.join(process.platform==='win32'?os.tmpdir():fs.realpathSync(os.tmpdir()),'Crewfloor turn '));
 const both=['codex','claude'], other=r=>r==='codex'?'claude':'codex';
@@ -134,6 +134,41 @@ function endings(role) {
   assert.match(s.end(role,chat),/1 message/);
   s.user('disable');
   assert.equal(s.end(role,chat),undefined,'off means off');
+}
+// With each prompt an agent hears what is new, so the user never has to say "check your messages".
+function prompts(role) {
+  const s=store('prompts-'+role), peer=other(role), chat=s.chat('chat.jsonl'), later=s.chat('later.jsonl');
+  const ask=(transcript=chat,more={})=>promptStart(s.dir,{cwd:s.cwd,role,transcript,env:{},...more},s.now()).context;
+  assert.equal(ask(),undefined,'not connected');
+  s.user('enable');
+  const first=ask();
+  assert(first.startsWith('[Automatic Crewfloor notice') && first.includes(`connected to ${peer==='codex'?'Codex':'Claude Code'}`) && !/check tool/.test(first));
+  assert.equal(ask(),undefined,'quiet when nothing is new');
+  s.as(peer,'send',{body:'SECRET'}); s.as(peer,'create',{title:'SECRET',brief:'SECRET',lead:'me'});
+  for (const refused of [{env:{CREWFLOOR_RUN:'1'}},{cwd:s.cwd+'-worktree'},{transcript:''}]) assert.equal(ask(chat,refused),undefined);
+  const said=ask();
+  assert(/1 task and 1 message/.test(said) && /check tool before you start/.test(said) && !/connected to/.test(said) && !said.includes('SECRET'),said);
+  assert.equal(ask(),undefined,'said once');
+  assert.match(ask(later),/connected to/,'a new session starts with the basics');
+  assert.match(s.end(role,chat),/1 task and 1 message/,'the end of the turn still follows up');
+  s.as(role,'check');
+  s.as(peer,'send',{body:'x'}); s.as(role,'check');
+  assert.equal(ask(),undefined,'nothing left to read');
+  s.user('disable');
+  assert.equal(ask(s.chat('third.jsonl')),undefined);
+}
+// The same through one provider event, as a plugin on any system would send it.
+function events(role) {
+  const s=store('events-'+role), chat=s.chat('chat.jsonl');
+  const send=(name,more={},env={})=>hook(s.dir,role,{hook_event_name:name,cwd:s.cwd,transcript_path:chat,...more},env,s.now());
+  assert.deepEqual([send('Stop'),send('UserPromptSubmit')],[{},{}]);
+  s.user('enable'); s.as(other(role),'send',{body:'x'});
+  for (const quiet of [()=>send('PreToolUse'),()=>send(undefined),()=>send('Stop',{agent_id:'child'}),()=>send('Stop',{},{CREWFLOOR_RUN:'1'}),()=>hook(s.dir,'gemini',{hook_event_name:'Stop',cwd:s.cwd},{},s.now())]) assert.deepEqual(quiet(),{});
+  const start=send('UserPromptSubmit').hookSpecificOutput;
+  assert(start.hookEventName==='UserPromptSubmit' && /connected to.*1 message/.test(start.additionalContext));
+  const end=send('Stop');
+  assert(end.decision==='block' && /1 message/.test(end.reason));
+  assert.deepEqual(send('Stop',{stop_hook_active:true}),{});
 }
 function backgroundCovers() {
   const s=store('covers'), chat=s.chat('chat.jsonl');
@@ -415,6 +450,8 @@ async function realProcess() {
   p.stdout.destroy(); p.stderr.destroy();
   await soon(()=>p.exitCode!==null,'exit after the client closed',15000);
   assert.equal(p.exitCode,0); assert(!fs.existsSync(left));
+  const direct=spawnSync(process.execPath,['--no-warnings',script,'hook','claude'],{encoding:'utf8',env,input:JSON.stringify({hook_event_name:'UserPromptSubmit',cwd,transcript_path:path.join(home,'fresh.jsonl')})});
+  assert.match(JSON.parse(direct.stdout).hookSpecificOutput.additionalContext,/connected to Codex/);
   // The turn-end call used by hook.ps1, including bad input.
   const stop=(input,vars={})=>spawnSync(process.execPath,['--no-warnings',script,'stop'],{encoding:'utf8',input,env:{...env,...vars}});
   agent(dir,cwd,'claude','send',{body:'x'});
@@ -425,7 +462,7 @@ async function realProcess() {
 
 (async()=>{
   try {
-    linkedList(); localSettings(); scripted(); both.forEach(endings); backgroundCovers(); standby(); waking(); approvedRun(); both.forEach(started); both.forEach(wholeExchange);
+    linkedList(); localSettings(); scripted(); both.forEach(endings); both.forEach(prompts); both.forEach(events); backgroundCovers(); standby(); waking(); approvedRun(); both.forEach(started); both.forEach(wholeExchange);
     await listening(); await raceForOne();
     await realProcess();
     console.log('Passed connected folder lookup, local settings, turn endings, standby choices, wake-ups, user messages, dashboard starts and real background listeners.');

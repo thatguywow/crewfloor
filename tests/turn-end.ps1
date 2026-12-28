@@ -41,7 +41,11 @@ if (op==='codex' || op==='claude') agent(dir,cwd,op,'send',{body:'SECRET'}); els
     Check (!(Invoke-TestHook 'Stop').decision) "$name ends normally while the project is not connected"
     Send-Office 'enable'
     Check (!(Invoke-TestHook 'Stop').decision) "$name ends normally when nothing is waiting"
+    Check ((Invoke-TestHook 'UserPromptSubmit').hookSpecificOutput.additionalContext -match 'is connected to') "$name learns with its first prompt that it is connected"
+    Check (!(Invoke-TestHook 'UserPromptSubmit')) "$name hears nothing more while nothing is new"
     Send-Peer $peer
+    $said=(Invoke-TestHook 'UserPromptSubmit').hookSpecificOutput
+    Check ($said.hookEventName -eq 'UserPromptSubmit' -and $said.additionalContext -match '1 message' -and $said.additionalContext -notmatch 'SECRET') "$name hears with a prompt what is waiting"
     Check (!(Invoke-TestHook 'Stop' 'child').decision -and !(Invoke-TestHook 'SubagentStop').decision) "$name helpers are never sent to shared work"
     if ($own -eq 'codex') {
       # A Codex helper has its own transcript, which names what started it.

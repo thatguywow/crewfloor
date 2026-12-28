@@ -122,8 +122,8 @@ function Test-AutoRule($toolName, $x) {
   } catch {}
 }
 
-# In a connected project, the end of a turn can lead straight to the other agent's work. See bridge-turn.cjs.
-function Get-TurnEndNotice {
+# In a connected project, a prompt or the end of a turn can lead straight to the other agent's work. See bridge-turn.cjs.
+function Get-BridgeNotice($step) {
   if ($Probe -or $env:CREWFLOOR_RUN -or $j.agent_id) { return }
   $where=if (!$isCodex -and $env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { "$($j.cwd)" }
   $list=Join-Path $dir 'linked.json'
@@ -138,7 +138,7 @@ function Get-TurnEndNotice {
   try {
     $start=$proc.StartInfo
     $start.FileName=$node
-    $start.Arguments="--no-warnings `"$script`" stop"
+    $start.Arguments="--no-warnings `"$script`" $step"
     $start.UseShellExecute=$false
     $start.CreateNoWindow=$start.RedirectStandardInput=$start.RedirectStandardOutput=$start.RedirectStandardError=$true
     $start.StandardOutputEncoding=$utf8NoBom
@@ -148,9 +148,10 @@ function Get-TurnEndNotice {
     $bytes=$utf8NoBom.GetBytes((ConvertTo-Json @{dir=$dir;role=$(if ($isCodex) { 'codex' } else { 'claude' });cwd=$where;transcript="$($j.transcript_path)";active=($j.stop_hook_active -eq $true)} -Compress))
     $proc.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
     $proc.StandardInput.Close()
-    # The provider allows this hook 10 seconds in total. A slow answer must not hold up the end of a turn.
-    if (!$proc.WaitForExit(5000)) { $proc.Kill(); return }
-    return "$(($text.Result | ConvertFrom-Json).reason)"
+    # The provider allows this hook 10 seconds in total. A slow answer must not hold up the user.
+    if (!$proc.WaitForExit($(if ($step -eq 'stop') { 5000 } else { 3000 }))) { $proc.Kill(); return }
+    $answer=$text.Result | ConvertFrom-Json
+    return "$($answer.reason)$($answer.context)"
   } catch {} finally { $proc.Dispose() }
 }
 
@@ -259,6 +260,8 @@ if (!$childEvent -and (Test-Path -LiteralPath "$k.wait")) {
 
 if ($e -eq 'UserPromptSubmit') {
   Remove-Item "$k.fire" -Force
+  $context = Get-BridgeNotice 'prompt'
+  if ($context) { Say @{ hookSpecificOutput = @{ hookEventName = $e; additionalContext = $context } } }
 } elseif ($e -eq 'PreToolUse' -and (Test-Path "$k.fire")) {
   $why = 'The user dismissed this agent from Crewfloor. Stop now and do not call more tools.'
   if ($isCodex) {
@@ -276,7 +279,7 @@ if ($e -eq 'UserPromptSubmit') {
     Remove-Item "$k.fire", "$k.msg" -Force
   } else {
     $m = Receive-OfficeMessage
-    if (!$m) { $m = Get-TurnEndNotice }
+    if (!$m) { $m = Get-BridgeNotice 'stop' }
   }
   if ($m) {
     # Returning a queued message asks the provider to continue the turn.

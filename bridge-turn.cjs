@@ -1,6 +1,8 @@
 'use strict';
 // Keeps a connected project moving when an agent's turn ends, so the user does not have to relay.
 //   stop    Called by hook.ps1. May continue the turn once, so the agent reads what is waiting or starts to listen.
+//   prompt  Called by hook.ps1 when the user sends a prompt. Says once what is waiting, so nobody has to ask for it.
+//   hook    The same two answers for a provider that calls this file directly, on any system and without hook.ps1.
 //   listen  A background Claude Code hook. It waits without using tokens and wakes the idle session when something arrives.
 // Both work only in projects the user connected. Notices are fixed text and never carry words from the other agent.
 const fs=require('node:fs');
@@ -104,6 +106,27 @@ function turnEnd(dir,q,now=Date.now()) {
     return say(`${tasks.some(t=>turn(t)===peer)?'A shared task is still with the other agent':'Nothing is waiting, and this project shares work with the other agent'}. ${waitText(role)}`);
   });
 }
+// What an agent should know when the user sends a prompt: once per session that it is connected, later only new items.
+// This does not use up the notice at the end of the turn, which still follows if the agent did not read them.
+function promptStart(dir,q,now=Date.now()) {
+  const {role}=q, project=nearestLinked(dir,q.project||q.cwd);
+  const session=path.basename(String(q.transcript||'').replaceAll('\\','/'),'.jsonl');
+  if (!project || !session || !interactive(role,q.transcript,q.env)) return {};
+  const waiting=pending(dir,project.cwd,project.project,role,now,'items');
+  return transact(dir,false,db=>{
+    if (!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project.project)?.enabled) return {};
+    db.exec(autoTables);
+    const id=project.project, known=`session:${session}`;
+    const fresh=Object.fromEntries(Object.entries(waiting).map(([kind,list])=>[kind,list.filter(item=>!nudged(db,id,role,'prompt:'+item))]));
+    const first=!nudged(db,id,role,known), items=[...fresh.messages,...fresh.tasks];
+    if (!first && !items.length) return {};
+    mark(db,id,role,'prompt',[known,...items.map(item=>'prompt:'+item)],now);
+    const peer=role==='codex'?'Claude Code':'Codex';
+    return {context:[automatic,
+      first && `This project is connected to ${peer} through the crewfloor tools. When the user wants shared work, use them to hand it over or answer. The user never has to carry messages.`,
+      items.length && `${waitingText({messages:fresh.messages.length,tasks:fresh.tasks.length})} Read it with the crewfloor check tool before you start. The user's prompt comes first if they conflict.`].filter(Boolean).join(' ')};
+  });
+}
 const lastMessage=(db,role)=>db.prepare("SELECT max(delivered) AS at FROM receipts WHERE reader=? AND item LIKE 'message:%'").get(role).at??0;
 
 // Only the most recently used idle session takes new work. A busier one gets it when its own turn ends.
@@ -193,7 +216,17 @@ function listen(dir,input,{times=timing,alive=()=>true,signal}={}) {
   });
 }
 
-module.exports={turnEnd,claimWake,listen,interactive,caps};
+// One provider hook event in, that provider's own answer out. Anything unexpected stays silent.
+function hook(dir,role,event,env=process.env,now=Date.now()) {
+  const name=event.hook_event_name;
+  if (!['codex','claude'].includes(role) || event.agent_id) return {};
+  const q={role,cwd:event.cwd,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,env};
+  if (name==='Stop') { const {reason}=turnEnd(dir,q,now); return reason?{decision:'block',reason}:{}; }
+  if (name==='UserPromptSubmit') { const {context}=promptStart(dir,q,now); return context?{hookSpecificOutput:{hookEventName:name,additionalContext:context}}:{}; }
+  return {};
+}
+
+module.exports={turnEnd,promptStart,hook,claimWake,listen,interactive,caps};
 if (require.main===module) {
   const dir=path.join(require('node:os').homedir(),'.agent-office');
   const quit=()=>process.exit(0); // A problem here must never disturb the provider.
@@ -201,8 +234,11 @@ if (require.main===module) {
   try { input=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF+/,'')); } catch {}
   if (!input || typeof input!=='object') quit();
   if (input.role!=='codex' && process.env.CLAUDE_PROJECT_DIR) input.project=process.env.CLAUDE_PROJECT_DIR; // The session's own folder. Its cwd can wander.
-  if (process.argv[2]==='stop') {
-    try { process.stdout.write(JSON.stringify(turnEnd(input.dir||dir,input))); } catch { quit(); }
+  const answer={stop:turnEnd,prompt:promptStart}[process.argv[2]];
+  if (answer) {
+    try { process.stdout.write(JSON.stringify(answer(input.dir||dir,input))); } catch { quit(); }
+  } else if (process.argv[2]==='hook') {
+    try { process.stdout.write(JSON.stringify(hook(dir,process.argv[3],input))); } catch { quit(); }
   } else if (process.argv[2]==='listen') {
     if (input.hook_event_name!=='Stop' || input.agent_id || !interactive('claude')) quit();
     // Windows does not end this process with its client. The closed output pipe shows that the client is gone.

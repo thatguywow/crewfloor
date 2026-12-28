@@ -199,6 +199,8 @@ A working session with Crewfloor hooks gets one short notice when something new 
 
 **Working back and forth.** After an agent hands work over, it uses a `wait` tool and stays open until the other agent answers. Waiting uses no model tokens. Each wait lasts up to 25 minutes and can be repeated. An agent stops after eight waits in a row with no answer. The Bridge panel shows who is listening and when each provider last used the bridge. After five minutes without a response you can remind an active hooked lead, once for each handoff. This queues a short automatic notice that expires after five minutes. It starts no run and never keeps a turn open.
 
+**Reading by itself.** With the first prompt of a session in a connected project, the agent learns that it is connected. With later prompts it hears only what is new, once. This also needs the Crewfloor hooks. A project that is not connected gets nothing.
+
 **Listening by itself.** You do not have to tell an agent to listen. The two apps allow different things, so it works differently in each:
 
 | | When its turn ends | While it is idle |
