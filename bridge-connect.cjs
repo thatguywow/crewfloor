@@ -9,7 +9,7 @@ const script=path.join(__dirname,'bridge-mcp.cjs');
 const files={claude:'.mcp.json',codex:path.join('.codex','config.toml'),wake:path.join('.claude','settings.local.json')};
 const suffix='.before-agent-office';
 const begin='# Crewfloor bridge start', end='# Crewfloor bridge end';
-const slashes=s=>s.replaceAll('\\','/');
+const slashes=s=>process.platform==='win32'?s.replaceAll('\\','/'):s;
 
 class ConnectError extends Error {}
 function need(ok,reason) { if (!ok) throw new ConnectError(reason); }
@@ -25,7 +25,7 @@ const codexBlock=(cwd,file)=>`${begin}\n${codexEntry(cwd,file)}${end}\n`;
 const wakeScript=slashes(path.join(__dirname,'bridge-turn.cjs'));
 const wakeHook={type:'command',command:`node --no-warnings "${wakeScript}" listen`,asyncRewake:true,timeout:29400};
 // The client runs this line in a shell, so a path with shell characters cannot be used safely.
-const wakeSafe=!/["$`%!]/.test(wakeScript);
+const wakeSafe=!/["$`%!\\]/.test(wakeScript);
 const wakeText=()=>JSON.stringify({hooks:{Stop:[{hooks:[wakeHook]}]}},null,2);
 
 function read(cwd,name) {

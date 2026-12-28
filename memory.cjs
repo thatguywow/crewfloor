@@ -9,10 +9,20 @@ class MemoryInputError extends Error {}
 function check(ok, message) {
   if (!ok) throw new MemoryInputError(message);
 }
-function projectKey(cwd) {
-  check(typeof cwd==='string' && /^[a-z]:[\\/].+/i.test(cwd) && !cwd.includes('\0'), 'Choose a local Windows project.');
-  return path.win32.normalize(cwd).replace(/\\+$/,'').toLowerCase();
+// One stable name per folder. Windows ignores case. On Mac and Linux a folder can be reached through links,
+// so the real path counts, and on a Mac that also settles case.
+function projectKey(cwd,platform=process.platform) {
+  const local=platform==='win32'?/^[a-z]:[\\/].+/i:/^\/+[^/]/;
+  check(typeof cwd==='string' && local.test(cwd) && !cwd.includes('\0'), 'Choose a local project folder.');
+  if (platform==='win32') return path.win32.normalize(cwd).replace(/\\+$/,'').toLowerCase();
+  if (platform===process.platform) try { cwd=fs.realpathSync.native(cwd); } catch {}
+  const key=path.posix.normalize(cwd).replace(/^\/+/,'/').replace(/\/+$/,'');
+  check(key,'Choose a local project folder.');
+  return key;
 }
+const within=(key,parent,platform=process.platform)=>key===parent || key.startsWith(parent+(platform==='win32'?'\\':'/'));
+// Other accounts on a shared Mac or Linux computer must not read notes and messages.
+const privateFolder=dir=>fs.mkdirSync(dir,{recursive:true,mode:0o700});
 function text(value, limit, field) {
   check(typeof value==='string' && value.trim() && value.length<=limit && !value.includes('\0'),
     'Check the '+field+' (1–'+limit+' characters).');
@@ -104,7 +114,7 @@ function handle(dir, request) {
     return {ok:false,message};
   }
 }
-module.exports={memory,handle,projectKey};
+module.exports={memory,handle,projectKey,within,privateFolder};
 
 if (require.main===module) {
   const [op,id]=process.argv.slice(2);

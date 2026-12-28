@@ -59,3 +59,21 @@ jobs:
       - name: Check Windows PowerShell, hooks and isolated Git worktrees
         shell: powershell
         run: ./tests/smoke.ps1
+  # The connection between agents has no Windows parts. The dashboard still needs Windows.
+  connection:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check notes, inbox, bridge and background listening
+        shell: bash
+        run: |
+          for name in memory peer bridge bridge-turn setup office; do
+            node --no-warnings "tests/$name.test.cjs"
+          done

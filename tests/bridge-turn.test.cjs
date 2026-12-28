@@ -9,7 +9,7 @@ const {agent,office,nearestLinked,limits}=require('../bridge.cjs');
 const {connect,disconnect,configured}=require('../bridge-connect.cjs');
 const {turnEnd,claimWake,listen,interactive,caps}=require('../bridge-turn.cjs');
 
-const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'Crewfloor turn '));
+const tmp=fs.mkdtempSync(path.join(process.platform==='win32'?os.tmpdir():fs.realpathSync(os.tmpdir()),'Crewfloor turn '));
 const both=['codex','claude'], other=r=>r==='codex'?'claude':'codex';
 const minute=60000, hour=60*minute;
 const script=require.resolve('../bridge-turn.cjs');
@@ -37,7 +37,7 @@ function linkedList() {
   assert.equal(nearestLinked(s.dir,s.cwd),null,'nothing is connected yet');
   assert(!fs.existsSync(s.dir),'looking must not create storage');
   s.user('enable');
-  for (const where of [s.cwd,s.cwd.toUpperCase(),s.cwd+'\\src\\deep',s.cwd.replaceAll('\\','/')]) assert.equal(nearestLinked(s.dir,where)?.cwd,s.cwd,where);
+  for (const where of [s.cwd,path.join(s.cwd,'src','deep'),...process.platform==='win32'?[s.cwd.toUpperCase(),s.cwd.replaceAll('\\','/')]:[s.cwd+'//']]) assert.equal(nearestLinked(s.dir,where)?.cwd,s.cwd,where);
   for (const where of [s.cwd+'-worktree',path.dirname(s.cwd),'','relative',null,'\\\\server\\share']) assert.equal(nearestLinked(s.dir,where),null,String(where));
   // A project connected by an earlier version has no list yet. Either agent or the dashboard adds it.
   for (const again of [()=>s.as('codex','hello'),()=>s.user('active'),()=>s.user('list')]) {
@@ -330,7 +330,7 @@ const fast={poll:40,probe:80,beat:200,look:400,life:hour};
 async function listening() {
   const s=store('listening');
   s.user('enable'); wake(s,true);
-  const base=path.join(s.dir,'chat'), input={cwd:s.cwd,transcript_path:'C:\\x\\chat.jsonl'};
+  const base=path.join(s.dir,'chat'), input={cwd:s.cwd,transcript_path:path.join(tmp,'chat.jsonl')};
   const go=(more={})=>listen(s.dir,input,{times:fast,...more});
   const send=body=>agent(s.dir,s.cwd,'codex','send',{body}), event=text=>fs.writeFileSync(base+'.event',text);
   const record=()=>{ try { return JSON.parse(fs.readFileSync(base+'.standby','utf8')); } catch { return null; } };
@@ -367,7 +367,7 @@ async function listening() {
   waiting=go(); fs.writeFileSync(base+'.fire',''); assert.equal(await waiting,null); fs.rmSync(base+'.fire');
   waiting=go(); s.user('disable'); assert.equal(await waiting,null); assert.equal(record(),null);
   assert.equal(await go(),null,'not connected');
-  for (const transcript_path of ['','C:\\x\\..jsonl\\bad name?.jsonl']) assert.equal(await listen(s.dir,{cwd:s.cwd,transcript_path},{times:fast}),null);
+  for (const transcript_path of ['',path.join(tmp,'..jsonl','bad name?.jsonl')]) assert.equal(await listen(s.dir,{cwd:s.cwd,transcript_path},{times:fast}),null);
 }
 async function raceForOne() {
   const s=store('race');
@@ -387,11 +387,11 @@ async function realProcess() {
   const command=JSON.parse(fs.readFileSync(path.join(cwd,'.claude','settings.local.json'),'utf8')).hooks.Stop[0].hooks[0].command;
   const env={...process.env,USERPROFILE:home,HOME:home,CLAUDE_PROJECT_DIR:cwd,CLAUDE_CODE_ENTRYPOINT:'cli',CREWFLOOR_RUN:''};
   const bash=['C:\\Program Files\\Git\\bin\\bash.exe'].filter(f=>fs.existsSync(f)).map(f=>[f,['-c',command]]);
-  const shells=[...bash,['powershell.exe',['-NoProfile','-Command',command]]];
+  const shells=process.platform==='win32'?[...bash,['powershell.exe',['-NoProfile','-Command',command]]]:[['/bin/sh',['-c',command]]];
   const open=(shell,more={},vars={})=>{
     const p=spawn(shell[0],shell[1],{cwd,env:{...env,...vars},windowsHide:true}); let err='';
     p.stderr.on('data',d=>err+=d); p.stdin.on('error',()=>{});
-    p.stdin.end(JSON.stringify({hook_event_name:'Stop',cwd:path.join(cwd,'src'),transcript_path:`C:\\x\\${more.session||'real'}.jsonl`,...more}));
+    p.stdin.end(JSON.stringify({hook_event_name:'Stop',cwd:path.join(cwd,'src'),transcript_path:path.join(home,(more.session||'real')+'.jsonl'),...more}));
     return {p,done:new Promise(r=>p.on('close',code=>r({code,err})))};
   };
   for (const [i,shell] of shells.entries()) {
@@ -402,7 +402,7 @@ async function realProcess() {
     const {code,err}=await done;
     // PowerShell reports any failing program as 1 from -Command, so the client's own shell choice matters there.
     assert.match(err,/Automatic Crewfloor notice/);
-    if (shell[0].includes('bash')) assert.equal(code,2,'this code wakes the session');
+    if (!shell[0].includes('powershell')) assert.equal(code,2,'this code wakes the session');
   }
   for (const [more,vars] of [[{agent_id:'child'}],[{hook_event_name:'SubagentStop'}],[{},{CREWFLOOR_RUN:'1'}],[{},{CLAUDE_CODE_ENTRYPOINT:'sdk-cli'}]]) {
     const {code,err}=await open([process.execPath,['--no-warnings',script,'listen']],{session:'never',...more},vars).done;
@@ -427,7 +427,7 @@ async function realProcess() {
   try {
     linkedList(); localSettings(); scripted(); both.forEach(endings); backgroundCovers(); standby(); waking(); approvedRun(); both.forEach(started); both.forEach(wholeExchange);
     await listening(); await raceForOne();
-    if (process.platform==='win32') await realProcess();
+    await realProcess();
     console.log('Passed connected folder lookup, local settings, turn endings, standby choices, wake-ups, user messages, dashboard starts and real background listeners.');
   } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
 })().catch(error=>{ console.error(error); process.exitCode=1; });

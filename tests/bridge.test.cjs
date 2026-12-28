@@ -10,14 +10,18 @@ const vm=require('node:vm');
 const {connect,disconnect,configured}=require('../bridge-connect.cjs');
 const {handle,tools}=require('../bridge-mcp.cjs');
 
-const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'Crewfloor bridge '));
+const tmp=fs.mkdtempSync(path.join(process.platform==='win32'?os.tmpdir():fs.realpathSync(os.tmpdir()),'Crewfloor bridge '));
 const other=role=>role==='codex'?'claude':'codex';
 const hour=3600000;
+// The same checks run on Windows, Mac and Linux with folders of that system.
+const windows=process.platform==='win32', place=name=>windows?'C:\\'+name.replaceAll('/','\\'):'/'+name;
+// Windows reaches one folder with other case and slashes. Elsewhere only extra slashes are the same folder.
+const variant=name=>windows?'c:/'+name.replace(/^\w+/,w=>w.toUpperCase())+'/':'//'+name+'/';
 
 function store(name) {
   const dir=path.join(tmp,name,'.agent-office');
   let now=1000000;
-  const cwd='C:\\work\\'+name;
+  const cwd=place('work/'+name);
   return {dir,cwd,tick:ms=>{now+=ms;},
     as:(role,op,args,where=cwd)=>agent(dir,where,role,op,args,++now),
     user:(op,args={},where=cwd)=>office(dir,{op,cwd:where,...args},++now)};
@@ -33,11 +37,11 @@ function optIn() {
   assert(!fs.existsSync(s.dir),'reading must not create storage');
   s.user('enable');
   assert.equal(s.as('claude','status').enabled,true);
-  assert.equal(s.as('claude','status',{},'c:/WORK/optin/').enabled,true);
-  for (const where of ['C:\\elsewhere\\optin','C:\\work\\optin-worktree']) assert.throws(()=>s.as('claude','check',{},where),/not turned on/);
+  assert.equal(s.as('claude','status',{},variant('work/optin')).enabled,true);
+  for (const where of [place('elsewhere/optin'),place('work/optin-worktree')]) assert.throws(()=>s.as('claude','check',{},where),/not turned on/);
   const {task}=s.as('claude','create',{title:'t',brief:'b',lead:'me'});
-  s.user('enable',{},'C:\\elsewhere\\optin');
-  assert.throws(()=>s.as('codex','get',{task_id:task.id},'C:\\elsewhere\\optin'),/No such task/);
+  s.user('enable',{},place('elsewhere/optin'));
+  assert.throws(()=>s.as('codex','get',{task_id:task.id},place('elsewhere/optin')),/No such task/);
   s.user('grant',{task:task.id,revision:1,...approval});
   s.user('disable');
   assert.throws(()=>s.as('codex','check'),/not turned on/);
@@ -422,7 +426,7 @@ function reminders(lead) {
   s.tick(6*60000);
   assert.throws(()=>send({role:lead}),/Refresh/);
   assert.throws(()=>send({revision:undefined}),/Refresh/);
-  assert.throws(()=>s.user('remind',req,'C:\\elsewhere'),/No such/);
+  assert.throws(()=>s.user('remind',req,place('elsewhere')),/No such/);
   s.user('disable');
   assert(!task().recovery);
   assert.throws(()=>send(),/off/);
@@ -543,12 +547,12 @@ function protocol() {
   const ops=Object.values(tools).map(t=>t.op);
   for (const op of ['enable','disable','grant','revoke','claim','run','lead','setup','connect','disconnect','hello','noticed']) assert(!ops.includes(op));
   for (const op of ['grant','claim','enable']) assert.throws(()=>s.as('claude',op,{task_id:'0'.repeat(36),revision:1}));
-  const config=JSON.parse(setup('claude','C:\\work\\my app','C:\\app dir\\bridge-mcp.cjs'));
-  assert.deepEqual(config.mcpServers.crewfloor.args.slice(1),['C:/app dir/bridge-mcp.cjs','--role','claude','--project','C:/work/my app']);
-  assert.match(setup('codex','C:\\work\\my app'),/^# Crewfloor bridge start\n\[mcp_servers\.crewfloor\]\ncommand = "node"\nargs = \["--no-warnings",/);
+  const config=JSON.parse(setup('claude',place('work/my app'),place('app dir/bridge-mcp.cjs')));
+  assert.deepEqual(config.mcpServers.crewfloor.args.slice(1),[place('app dir/bridge-mcp.cjs'),'--role','claude','--project',place('work/my app')].map(s=>windows?s.replaceAll('\\','/'):s));
+  assert.match(setup('codex',place('work/my app')),/^# Crewfloor bridge start\n\[mcp_servers\.crewfloor\]\ncommand = "node"\nargs = \["--no-warnings",/);
 }
 
-// Two real server processes over stdio, sharing one synthetic Windows profile.
+// Two real server processes over stdio, sharing one synthetic profile.
 function openServer(role,project) {
   const child=spawn(process.execPath,['--no-warnings',require.resolve('../bridge-mcp.cjs'),'--role',role,'--project',project],
     {cwd:tmp,env:{...process.env,USERPROFILE:tmp,HOME:tmp},stdio:['pipe','pipe','inherit']});
@@ -662,10 +666,10 @@ async function waitLimits() {
 (async()=>{
   try {
     optIn(); handoff('codex'); handoff('claude'); notices('codex'); notices('claude'); both.forEach(reminders); connecting(); leads(); runs(); panel(); protocol();
-    if (process.platform==='win32') { await processes('codex'); await processes('claude'); await handsFree('codex'); await handsFree('claude'); }
+    await processes('codex'); await processes('claude'); await handsFree('codex'); await handsFree('claude');
     await waitLimits();
     const cli=(env,input)=>JSON.parse(spawnSync(process.execPath,['--no-warnings',require.resolve('../bridge.cjs'),'--office'],{encoding:'utf8',env:{...process.env,...env},input}).stdout);
-    const request=JSON.stringify({dir:path.join(tmp,'marker'),request:{op:'enable',cwd:'C:\\work\\marker'}});
+    const request=JSON.stringify({dir:path.join(tmp,'marker'),request:{op:'enable',cwd:place('work/marker')}});
     assert.equal(cli({CREWFLOOR_RUN:'1'},request).ok,false,'a launched agent cannot approve runs');
     assert.equal(cli({CREWFLOOR_RUN:''},request).enabled,true);
     // The command line form a user can run, with a synthetic profile.

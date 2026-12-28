@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
-const {projectKey}=require('./memory.cjs');
+const {projectKey,privateFolder}=require('./memory.cjs');
 const day=86400000;
 
 class InputError extends Error {}
@@ -24,7 +24,7 @@ function exchange(dir,cwd,actor,op,value,now=Date.now()) {
   if (op==='post') {
     requireInput(typeof value==='string' && value.trim() && value.length<=1200 && !value.includes('\0'),
       'Provide a short update on standard input, up to 1,200 characters.');
-    fs.mkdirSync(dir,{recursive:true});
+    privateFolder(dir);
   }
   if (readOnly && !fs.existsSync(file)) return {ok:true,items:[]};
   if (op!=='post' && !readOnly) {

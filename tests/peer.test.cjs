@@ -7,9 +7,13 @@ const {spawnSync}=require('node:child_process');
 const {DatabaseSync}=require('node:sqlite');
 const {exchange}=require('../peer.cjs');
 
-const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'Crewfloor inbox '));
+const tmp=fs.mkdtempSync(path.join(process.platform==='win32'?os.tmpdir():fs.realpathSync(os.tmpdir()),'Crewfloor inbox '));
 try {
-  const folder='C:\\work\\atlas', other='C:\\elsewhere\\atlas';
+  // The same checks run on Windows, Mac and Linux with folders of that system.
+  const windows=process.platform==='win32', place=name=>windows?'C:\\'+name.replaceAll('/','\\'):'/'+name;
+  // Windows reaches one folder with other case and slashes. Elsewhere only extra slashes are the same folder.
+  const variant=name=>windows?'c:/'+name.replace(/^\w+/,w=>w.toUpperCase())+'/':'//'+name+'/';
+  const folder=place('work/atlas'), other=place('elsewhere/atlas');
   const ask=(who,op,value,where=folder,now=100)=>exchange(tmp,where,who,op,value,now);
   const read=(who,where,now)=>ask(who,'inbox',null,where,now).items;
   assert.deepEqual(read('codex'),[]);
@@ -24,7 +28,7 @@ try {
   assert.deepEqual(read('codex'),[]);
   assert.deepEqual(read('claude',other),[]);
   assert.deepEqual(read('claude',folder+'-worktree'),[]);
-  assert.equal(read('claude','c:/WORK/atlas/')[0].body,text);
+  assert.equal(read('claude',variant('work/atlas'))[0].body,text);
   assert.equal(read('claude')[0].id,first.id);
   assert.equal(ask('codex','sent').items[0].status,'queued');
   assert.throws(()=>ask('codex','ack',first.id));
@@ -45,8 +49,8 @@ try {
   assert.equal(read('codex',folder,later).length,0);
   assert.equal(ask('claude','sent',null,folder,later).items[0].status,'expired');
   assert.throws(()=>ask('codex','ack',reply.id,folder,later));
-  if (process.platform==='win32') {
-    // Two independent processes sharing one synthetic Windows profile.
+  {
+    // Two independent processes sharing one synthetic profile.
     const options={encoding:'utf8',cwd:tmp,env:{...process.env,USERPROFILE:tmp,HOME:tmp}};
     const home=spawnSync(process.execPath,['-p','require("os").homedir()'],options);
     assert.equal(home.stdout.trim(),tmp);

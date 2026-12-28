@@ -5,7 +5,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
-const {projectKey}=require('./memory.cjs');
+const {projectKey,within,privateFolder}=require('./memory.cjs');
 const {exchange}=require('./peer.cjs');
 const {connect,disconnect,written,configured,claudeEntry,codexBlock,wakeText,ConnectError}=require('./bridge-connect.cjs');
 
@@ -45,7 +45,7 @@ function open(dir,create) {
   const file=path.join(dir,'bridge.sqlite');
   if (!fs.existsSync(file)) {
     if (!create) return null;
-    fs.mkdirSync(dir,{recursive:true});
+    privateFolder(dir);
   }
   const {DatabaseSync}=require('node:sqlite');
   const db=new DatabaseSync(file);
@@ -183,7 +183,7 @@ function linked(dir) {
 function nearestLinked(dir,cwd) {
   let key;
   try { key=projectKey(cwd); } catch { return null; }
-  return linked(dir).filter(p=>typeof p?.project==='string' && (key===p.project || key.startsWith(p.project+'\\'))).sort((a,b)=>b.project.length-a.project.length)[0]??null;
+  return linked(dir).filter(p=>typeof p?.project==='string' && within(key,p.project)).sort((a,b)=>b.project.length-a.project.length)[0]??null;
 }
 function syncLinked(dir) {
   const rows=transact(dir,false,db=>db?db.prepare('SELECT project,cwd FROM projects WHERE enabled=1 ORDER BY project').all():[]);
