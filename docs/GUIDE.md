@@ -205,7 +205,7 @@ A working session with Crewfloor hooks gets one short notice when something new 
 
 - open tasks and who has to act
 - the last three approved tasks, with result, review and the commit they were approved on
-- files each agent changed recently, and uncommitted changes in Git
+- files each agent changed recently, the last five commit titles and uncommitted changes in Git
 - the titles of your saved notes, which it can open one at a time with `read_note`
 
 An agent can read your notes but never save, change or delete one. If you ask for a fresh, independent review, it is told to skip all of this. To show changed files, the Crewfloor hook notes their paths in connected projects, never their content. Files changed by a shell command are not noted, but show as uncommitted changes. These records are removed after three days.

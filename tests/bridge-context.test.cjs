@@ -62,6 +62,7 @@ function story() {
   assert.equal(start(),undefined,'once per session');
   const got=as('claude','catchup');
   assert.deepEqual([got.git.branch,got.git.commit,got.git.uncommitted_count],['main',first,2]);
+  assert.equal(got.git.recent_commits.length,1); assert(got.git.recent_commits[0].startsWith(first+' ') && got.git.recent_commits[0].endsWith(': one'));
   assert(got.git.uncommitted.includes('a.js') && got.git.uncommitted.some(f=>f.includes('näme.txt')));
   assert.deepEqual(got.open_tasks.map(t=>[t.title,t.waiting_for]),[['Still open','codex']]);
   assert.equal(got.decided[0].at_commit,first); assert.equal(got.decided[0].review,'Checked'); assert(got.decided[0].result.length<410);

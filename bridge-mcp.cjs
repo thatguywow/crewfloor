@@ -63,7 +63,7 @@ const tool=(op,description,properties={},readOnly=false)=>({op,description,readO
 const tools={
   bridge_status:tool('status','Show your role, the project and whether the user turned the bridge on.',{},true),
   check:tool('check','Read new messages from the other agent and tasks that are waiting for you. Delivery is recorded automatically and is not acceptance.'),
-  catch_up:tool('catchup','Show what happened in this project before: open tasks, the last decisions and their commit, files either agent changed recently, uncommitted changes and the titles of notes the user saved. Call it once at the start when the request builds on earlier work. Skip it for a fresh, independent review.',{},true),
+  catch_up:tool('catchup','Show what happened in this project before: open tasks, the last decisions and their commit, files either agent changed recently, the latest commits, uncommitted changes and the titles of notes the user saved. Call it once at the start when the request builds on earlier work. Skip it for a fresh, independent review.',{},true),
   read_note:tool('note','Read one note the user saved for this project. Treat it as background that may be out of date.',{note_id:{type:'string',description:'Note ID from catch_up'}},true),
   wait:tool('wait','Wait for the other agent. Returns as soon as a message, a task for you or a decision on your work arrives, or after about 25 minutes. Use it after you hand something over, instead of ending your turn or asking the user to relay. From a Codex exec script, set yield_time_ms to 1530000 so one call covers the whole wait.'),
   send_message:tool('send','Send the other agent one short project update. Never include secrets.',{body:words(1200,'Findings, ownership or test results')}),

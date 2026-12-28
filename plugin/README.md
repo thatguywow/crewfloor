@@ -4,7 +4,7 @@ Lets one Codex and one Claude Code session in the same project hand each other m
 
 It works without the Crewfloor app. If you have the app too, both share the same storage and never answer twice.
 
-> Early version. Waking an idle Claude Code session works in the desktop app. Waking Codex has been tested with stand-ins only, and the plugin itself has not been used in real sessions yet. Mac and Linux are not confirmed yet.
+> Early version. Waking an idle Claude Code session works in the desktop app on Windows. Waking Codex has been tested with stand-ins only, and the plugin itself has not been used in real sessions yet. On Mac and Linux its automatic tests pass, but nobody has used it there yet.
 
 ## Install
 

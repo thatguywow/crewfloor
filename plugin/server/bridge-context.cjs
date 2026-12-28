@@ -65,6 +65,7 @@ function gitState(cwd) {
   // Reading must not take the index lock that a working agent may need, or start a file watcher.
   const status=git(cwd,'--no-optional-locks','-c','core.fsmonitor=false','-c','core.quotepath=false','status','--porcelain','--untracked-files=normal','--','.');
   const files=(status??'').split('\n').filter(Boolean).map(line=>line.replace(/^\s*\S+\s+/,'').slice(0,300));
-  return {branch:git(cwd,'rev-parse','--abbrev-ref','HEAD'),commit,uncommitted:files.slice(0,30),uncommitted_count:files.length};
+  const log=git(cwd,'log','-5','--no-show-signature','--format=%h %cr: %s')??'';
+  return {branch:git(cwd,'rev-parse','--abbrev-ref','HEAD'),commit,recent_commits:log.split('\n').filter(Boolean).map(line=>line.slice(0,160)),uncommitted:files.slice(0,30),uncommitted_count:files.length};
 }
 module.exports={editedPaths,noteEdits,recentEdits,savedNotes,commitOf,gitState,editTools};
