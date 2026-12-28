@@ -8,7 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
-$version = '2.9.0'
+$version = '2.10.0'
 $startedAt = [DateTime]::UtcNow
 $url = "http://127.0.0.1:$Port/"
 $page = Join-Path $PSScriptRoot 'index.html'
