@@ -3,9 +3,7 @@
 ## Continuity and integration
 
 - Validate project memory and handoffs in both directions with independent CLI sessions. Record which results came from fixtures. Keep saved notes opt-in for each handoff and out of fresh-eyes reviews.
-- Show the last few events and what is blocking an agent on its card, with a direct way to the decision.
-- Keep finished sessions visible for longer. They now leave the floor after 30 minutes, even if nobody has looked at them.
-- Remember edits across turns, so a warning about a shared file survives a new prompt.
+- Confirm with real sessions that Claude Code wakes from its background hook and that Codex goes back to listening by itself. So far both were tested with stand-ins.
 - Start several agents at once, each in its own worktree.
 - Try packaging the hooks and the bridge as a provider plugin, beside the current project files.
 - Before a stable release, exercise upgrade and rollback with an existing workflow, hooks, tray shortcut and database. Keep the prior stable release available.

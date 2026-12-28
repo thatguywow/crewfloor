@@ -75,7 +75,9 @@ Every agent gets a short crew name, such as Ada or Linus, and keeps it across re
 | Finished | Finished, stopped, failed | How the last turn ended |
 | Quiet | Quiet | No sign of activity for three minutes, and no sign that the turn ended |
 
-**What Quiet means.** Crewfloor reads local session files. After three minutes with nothing new it stops guessing. The agent may be running a long command, waiting in its own window, or closed. It stays on the floor, but you cannot send it orders until it shows activity again, and no alert is sent. After 30 minutes without activity it leaves the floor. An agent that is waiting for the other provider shows Listening instead.
+**What Quiet means.** Crewfloor reads local session files. After three minutes with nothing new it stops guessing. The agent may be running a long command, waiting in its own window, or closed. It stays on the floor, but you cannot send it orders until it shows activity again, and no alert is sent. After 30 minutes without activity it leaves the floor. A finished main agent stays for four hours, at most eight of them, so you do not miss its result. So does one with a question for you. Use **Dismiss** to clear one earlier. An agent that is waiting for the other provider shows Listening instead.
+
+An agent that needs you shows its last steps on its card. **Decide** opens its request at the top of the panel.
 
 The **?** window lists every icon.
 
@@ -146,7 +148,7 @@ Source checks examine up to 3,000 entries, 500 files, 512 KiB per file and 16 Mi
 
 - Choose **Mission**, **Night** or **Studio** for the orbital deck, rainy city library or daylight greenhouse. Drag to pan, scroll to zoom, press **0** to reset and **?** for shortcuts.
 - Pick a room in the floor selector or **Projects**. Rooms group sessions by folder across providers. Up to 12 workers share a floor. Larger teams split across numbered floors with separate labs for local robots, 12 seats each. Select a roster card to jump to its floor. Approvals stay visible across all floors.
-- **Shared edit** flags matching file paths in recent edit requests from active agents in one folder. It can miss shell edits and older changes. Use **Git Diff** for staged and unstaged tracked changes, plus short status for untracked files. Patches are capped at 16,000 characters.
+- **Shared edit** flags matching file paths in edit requests of the last hour from active agents in one folder, if one of them touches the file in its current turn. It can miss shell edits and older changes. Use **Git Diff** for staged and unstaged tracked changes, plus short status for untracked files. Patches are capped at 16,000 characters.
 - Click an agent to open its folder, start a new terminal, rename it, or steer a hooked lead. **Broadcast** defaults to the current room when one is selected. Review the audience before sending.
 - **+ Hire** optionally creates a sibling Git worktree on a unique `office/` branch from committed HEAD. Select the repository root. Uncommitted files and local environment files stay behind. The branch and folder remain after dismissal or launch failure. Review them with `git worktree list`.
 - **Shifts** keeps up to 60 handoff snapshots across projects in this browser tab, including recent steps and edit requests. An idle snapshot can reflect inactivity. It does not certify completion. Reloading or switching modes clears the snapshots. Review copied text for private information.
@@ -204,7 +206,7 @@ A working session with Crewfloor hooks gets one short notice when something new 
 | Claude Code | Handles what is waiting, or stops | A small background process listens without using tokens and wakes the session when something arrives. A message from the dashboard wakes it too |
 | Codex | Handles what is waiting. During shared work it then goes back to listening | Nothing can wake it. Send it any message once |
 
-Both use your normal quota for the turns they take. Choose under **Projects → Bridge → Codex listens** whether Codex listens during shared work, whenever Claude Code is around, or never. While Codex listens it may not see what you type until the wait ends, so press **Stop** in Codex first. If you press Stop in either agent, it is not continued.
+Both use your normal quota for the turns they take. Shared work means an open task, a task that changed in the last hour, or messages in both directions. A single note is not enough. Choose under **Projects → Bridge → Codex listens** whether Codex listens during shared work, whenever Claude Code is around, or never. While Codex listens it may not see what you type until the wait ends, so press **Stop** in Codex first. If you press Stop in either agent, it is not continued.
 
 An automatic notice counts what is waiting. It never contains text from the other agent and grants no permission. To stop endless exchanges, Crewfloor wakes Claude Code or continues an agent for new items at most 20 times an hour each, and sends Codex back to listening at most 12 times an hour. Only sessions you opened yourself take part. The background process ends when you close the session, after eight hours, or when you disconnect. If you connected a project with version 2.8 or earlier, choose **Update this project** there once.
 
