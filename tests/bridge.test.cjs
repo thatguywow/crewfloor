@@ -475,7 +475,7 @@ function reminders(lead) {
 }
 
 function panel() {
-  const code=fs.readFileSync(require.resolve('../ui/bridge.js'),'utf8');
+  const code=fs.readFileSync(require.resolve('../ui/bridge.js'),'utf8').replaceAll('\r\n','\n'); // A checkout on Windows may use either.
   const from=code.indexOf('function connectionText'), to=code.indexOf('function runStatus');
   assert(from>=0 && to>from);
   const say=vm.runInNewContext(code.slice(from,to)+'\nconnectionText');

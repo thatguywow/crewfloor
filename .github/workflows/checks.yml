@@ -77,5 +77,6 @@ jobs:
         shell: bash
         run: |
           for name in memory peer bridge bridge-turn bridge-wake plugin setup office; do
-            node --no-warnings "tests/$name.test.cjs"
+            node --no-warnings "tests/$name.test.cjs" || failed="$failed $name"
           done
+          if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi

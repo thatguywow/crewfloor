@@ -54,6 +54,7 @@ function memory(dir, request, now=Date.now()) {
     if (q.op==='list') return {ok:true,notes:[]};
     check(q.op==='save' && q.id==null,'Note unavailable. Refresh the project.');
   }
+  if (writing) privateFolder(dir);
   const db=new DatabaseSync(file,{readOnly:!writing});
   try {
     db.exec('PRAGMA busy_timeout=500; PRAGMA trusted_schema=OFF;');

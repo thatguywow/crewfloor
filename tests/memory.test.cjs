@@ -91,6 +91,8 @@ try {
   assert.equal(key('/work/a\\b',posix),'/work/a\\b','a backslash is part of a name there');
   for (const [bad,os] of [['/work/app','win32'],['C:','win32'],['\\\\server\\share','win32'],['C:\\work',posix],['/',posix],['//',posix],['work/app',posix],['~/app',posix],['/a\0b',posix]]) assert.throws(()=>key(bad,os),/local project folder/);
   assert(within('/a/b','/a',posix) && within('/a','/a',posix) && !within('/ab','/a',posix) && within('c:\\a\\b','c:\\a','win32') && !within('c:\\ab','c:\\a','win32'));
+  // The first note on a new computer, before anything else created the folder.
+  assert(memory(path.join(dir,'new','folder'),note,now).id);
   if (!windows) {
     // One folder, reached directly and through a link. Nobody else on this computer can read the storage.
     const real=path.join(dir,'real'), link=path.join(dir,'link'), store=path.join(dir,'private');
