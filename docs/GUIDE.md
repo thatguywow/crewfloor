@@ -232,7 +232,7 @@ If you choose to continue the latest session, a finished one is resumed. An open
 
 Unattended runs keep the normal launch permissions. If your provider would ask before using the bridge tools, an unattended run cannot answer and ends without progress. Whether to allow those tools in your provider settings is your decision.
 
-**Limits.** Tasks, reviews and waiting were used in both directions between the Claude Code and Codex desktop apps on one PC. Waking an idle session of either agent, continuing Codex at the end of a turn, runs that Crewfloor starts by itself, sign-in and unattended tool permission were tested with stand-ins only. The role is a label, and any program running under your account could imitate it or edit the store. Text from the other agent is marked as unverified and grants no permission. Data is plain text in `~/.agent-office/bridge.sqlite`. Closed tasks are removed 30 days later, when the next task is created.
+**Limits.** Tasks, reviews and waiting were used in both directions between the Claude Code and Codex desktop apps on one PC. Waking an idle Claude Code session was confirmed once in the desktop app (2.1.358), within two seconds. Waking an idle Codex chat, continuing Codex at the end of a turn, runs that Crewfloor starts by itself, sign-in and unattended tool permission were tested with stand-ins only. The role is a label, and any program running under your account could imitate it or edit the store. Text from the other agent is marked as unverified and grants no permission. Data is plain text in `~/.agent-office/bridge.sqlite`. Closed tasks are removed 30 days later, when the next task is created.
 
 ### The connection as a plugin
 

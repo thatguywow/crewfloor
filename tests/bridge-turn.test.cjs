@@ -7,7 +7,7 @@ const assert=require('node:assert/strict');
 const {spawn,spawnSync}=require('node:child_process');
 const {agent,office,nearestLinked,limits}=require('../bridge.cjs');
 const {connect,disconnect,configured}=require('../bridge-connect.cjs');
-const {turnEnd,promptStart,hook,claimWake,listen,interactive,caps}=require('../bridge-turn.cjs');
+const {turnEnd,promptStart,hook,isNotice,claimWake,listen,interactive,caps}=require('../bridge-turn.cjs');
 
 const tmp=fs.mkdtempSync(path.join(process.platform==='win32'?os.tmpdir():fs.realpathSync(os.tmpdir()),'Crewfloor turn '));
 const both=['codex','claude'], other=r=>r==='codex'?'claude':'codex';
@@ -183,9 +183,17 @@ function claudeProof() {
   assert(wakeUp()); assert(!sure(),'a notice alone proves nothing');
   typed(); s.end('claude',chat);
   assert(!sure(),'the user started that turn');
+  const quote=wakeUp(); promptStart(s.dir,{cwd:s.cwd,role:'claude',transcript:chat,env:{},auto:isNotice('Why this? '+quote)},s.now()+1); s.end('claude',chat);
+  assert(!sure(),'a quoted notice is still the user');
   assert(wakeUp()); s.end('claude',chat);
   assert(sure(),'the notice started a turn');
   wake(s,false); assert(!sure(),'no background listener'); wake(s,true);
+  // Claude Code 2.1.358 hands the notice over like this, as a prompt.
+  const wrapped=text=>`<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": ${text}\n</system-reminder>`;
+  const arrive=prompt=>hook(s.dir,'claude',{hook_event_name:'UserPromptSubmit',cwd:s.cwd,transcript_path:chat,prompt},{},s.now()+1);
+  const text=wakeUp(); assert(!sure());
+  assert.deepEqual(arrive(wrapped(text)),{}); assert(sure(),'the wrapped notice counts');
+
   assert(wakeUp()); assert(!sure(),'the latest notice counts');
 }
 function nearestLinkedKey(s) { s.user('enable'); wake(s,true); return nearestLinked(s.dir,s.cwd).project; }

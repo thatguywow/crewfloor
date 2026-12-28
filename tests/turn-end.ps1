@@ -1,4 +1,6 @@
 # The real hook at the end of a turn in a connected project, in a throwaway profile. No provider is started.
+# Both providers by default. Name one to run the two halves at the same time.
+param([ValidateSet('claude','codex')][string[]]$Only=@('claude','codex'))
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $node=(Get-Command node -CommandType Application | Select-Object -First 1).Source
@@ -12,8 +14,8 @@ $saved=@{}
 foreach ($name in 'CREWFLOOR_RUN','CLAUDE_PROJECT_DIR','CLAUDE_CODE_ENTRYPOINT','USERPROFILE') { $saved[$name]=[Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name,$null) }
 $env:USERPROFILE=$box
 function Check($ok,$what) { if (!$ok) { throw "FAIL $what" }; Write-Host "PASS $what" }
-function Invoke-TestHook($eventName,$child='') {
-  $payload=@{transcript_path="$box\$name.jsonl";hook_event_name=$eventName;agent_id=$child;tool_name='Bash';cwd=$cwd}
+function Invoke-TestHook($eventName,$child='',$prompt='hello') {
+  $payload=@{transcript_path="$box\$name.jsonl";hook_event_name=$eventName;agent_id=$child;tool_name='Bash';cwd=$cwd;prompt=$prompt}
   $payload | ConvertTo-Json -Compress | & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$box\hook.ps1" | ConvertFrom-Json
   if ($LASTEXITCODE) { throw 'Hook process failed' }
 }
@@ -33,8 +35,8 @@ if (op==='codex' || op==='claude') agent(dir,cwd,op,'send',{body:'SECRET'}); els
   Write-Host '== The end of a turn in a connected project'
   # The hook runs bridge-turn.cjs from its own folder, as an installed copy does.
   Copy-Item "$root\bridge.cjs","$root\bridge-connect.cjs","$root\bridge-turn.cjs","$root\peer.cjs","$root\memory.cjs","$root\bridge-mcp.cjs" $box
-  foreach ($name in 'claude-ending','rollout-ending') {
-    $own=if ($name -eq 'claude-ending') { 'claude' } else { 'codex' }
+  foreach ($own in $Only) {
+    $name=if ($own -eq 'claude') { 'claude-ending' } else { 'rollout-ending' }
     $peer=if ($own -eq 'claude') { 'codex' } else { 'claude' }
     [IO.File]::WriteAllText("$box\$name.jsonl",'{"payload":{"source":"vscode"}}',$plain)
     $key=Join-Path $state $name
@@ -43,6 +45,12 @@ if (op==='codex' || op==='claude') agent(dir,cwd,op,'send',{body:'SECRET'}); els
     Check (!(Invoke-TestHook 'Stop').decision) "$name ends normally when nothing is waiting"
     Check ((Invoke-TestHook 'UserPromptSubmit').hookSpecificOutput.additionalContext -match 'is connected to') "$name learns with its first prompt that it is connected"
     Check (!(Invoke-TestHook 'UserPromptSubmit')) "$name hears nothing more while nothing is new"
+    # The notice that wakes a session must not undo a dismissal. Claude Code wraps it. Only the user's own prompt does.
+    $notice='[Automatic Crewfloor notice, not typed by the user.] The other agent left 1 message.'
+    if ($own -eq 'claude') { $notice="<task-notification>`n<summary>Stop hook feedback</summary>`n</task-notification>`n<system-reminder>`nStop hook blocking error: $notice`n</system-reminder>" }
+    [IO.File]::WriteAllText("$key.fire",'')
+    Check (!(Invoke-TestHook 'UserPromptSubmit' '' $notice) -and [IO.File]::Exists("$key.fire")) "$name stays dismissed when a notice arrives"
+    Check (!(Invoke-TestHook 'UserPromptSubmit' '' "Why this? $notice") -and ![IO.File]::Exists("$key.fire")) "$name comes back when the user writes"
     Send-Peer $peer
     $said=(Invoke-TestHook 'UserPromptSubmit').hookSpecificOutput
     Check ($said.hookEventName -eq 'UserPromptSubmit' -and $said.additionalContext -match '1 message' -and $said.additionalContext -notmatch 'SECRET') "$name hears with a prompt what is waiting"
@@ -89,7 +97,7 @@ if (op==='codex' || op==='claude') agent(dir,cwd,op,'send',{body:'SECRET'}); els
   $name='claude-ending'; $cwd=$unconnected; $env:CLAUDE_PROJECT_DIR=$asUser
   Send-Office 'enable'; Send-Peer 'codex'
   Check ((Invoke-TestHook 'Stop').reason -match '\d messages?') 'Claude Code is matched by the project it was opened in'
-  Write-Host 'Passed turn endings for both providers in the real hook.'
+  Write-Host "Passed turn endings in the real hook for $($Only -join ' and ')."
 } finally {
   foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name,$saved[$name]) }
   if ((Split-Path $box -Leaf) -match '^Crewfloor turn end [a-f0-9]{32}$' -and (Test-Path -LiteralPath $box)) { Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction SilentlyContinue }

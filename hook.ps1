@@ -155,8 +155,9 @@ function Get-BridgeNotice($step) {
   } catch {} finally { $proc.Dispose() }
 }
 
-# A notice that Crewfloor queued for Codex arrives as a prompt. It must not undo what the user decided.
-$autoPrompt = "$($j.prompt)".StartsWith('[Automatic Crewfloor notice, not typed by the user.]',[StringComparison]::Ordinal)
+# A notice that wakes an idle session arrives as a prompt. It must not undo what the user decided.
+# Claude Code wraps the notice in its own notification. Codex passes it on as it is.
+$autoPrompt = "$($j.prompt)" -cmatch '^(?:<task-notification>[\s\S]{0,400}?)?\[Automatic Crewfloor notice, not typed by the user\.\]'
 
 # Heartbeat marker for this agent session + global last-hook timestamp
 if (!$childEvent) {

@@ -14,6 +14,8 @@ const hour=3600000;
 // Unattended exchanges stop here. The user can still continue either agent by hand.
 const caps={wake:20,told:20,standby:12};
 const automatic='[Automatic Crewfloor notice, not typed by the user.]';
+// Codex passes the notice on as it is. Claude Code wraps it in its own notification.
+const isNotice=prompt=>/^(?:<task-notification>[^]{0,400}?)?\[Automatic Crewfloor notice, not typed by the user\.\]/.test(String(prompt??''));
 const busyFor=30*60000;
 const plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
 const waitingText=n=>`The other agent or the user left ${[n.tasks&&plural(n.tasks,'task'),n.messages&&plural(n.messages,'message')].filter(Boolean).join(' and ')} for you in this project.`;
@@ -247,7 +249,7 @@ function hook(dir,role,event,env=process.env,now=Date.now()) {
   if (fs.existsSync(path.join(dir,session+'.hooked'))) return {};
   // Other parts read here whether the session is working or idle.
   fs.writeFileSync(path.join(dir,session+'.event'),name);
-  const q={role,cwd:event.cwd,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,auto:String(event.prompt??'').startsWith(automatic),plugin:true,env};
+  const q={role,cwd:event.cwd,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,auto:isNotice(event.prompt),plugin:true,env};
   if (name==='Stop') { const {reason}=turnEnd(dir,q,now); if (reason) fs.writeFileSync(path.join(dir,session+'.event'),'Stop:continue'); return reason?{decision:'block',reason}:{}; }
   if (name==='UserPromptSubmit') { const {context}=promptStart(dir,q,now); return context?{hookSpecificOutput:{hookEventName:name,additionalContext:context}}:{}; }
   return {};
@@ -255,7 +257,7 @@ function hook(dir,role,event,env=process.env,now=Date.now()) {
 
 module.exports={turnEnd,promptStart,hook,claimWake,listen,interactive,caps,
   // Shared with bridge-wake.cjs.
-  under,untold,claimItems,automatic,waitingText};
+  isNotice,under,untold,claimItems,automatic,waitingText};
 if (require.main===module) {
   const dir=path.join(require('node:os').homedir(),'.agent-office');
   const quit=()=>process.exit(0); // A problem here must never disturb the provider.

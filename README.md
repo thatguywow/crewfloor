@@ -72,7 +72,7 @@ Or paste this into a coding assistant with terminal access on your PC:
 - Desktop and terminal sessions both appear. Starting new agents from Crewfloor needs the provider's command-line version.
 - Node.js 24 is optional. Only project notes and connecting two providers need it.
 - Cost figures are rough estimates, not your bill. [What the numbers mean](docs/GUIDE.md#what-the-numbers-mean)
-- It is young software. Waking an idle agent and starting one automatically have been tested with stand-ins only.
+- It is young software. Waking an idle Claude Code session was confirmed in a real session. Waking Codex and starting an agent automatically have been tested with stand-ins only.
 
 **[Read the full guide](docs/GUIDE.md)** for every feature, limit and setting.
 
