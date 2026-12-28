@@ -334,6 +334,7 @@ function Parse($f, $source, $tailBytes = 262144) {
     usageScope = 'latest'
     contextLimit = 0
     edits = @()
+    editTimes = @{}
     outTok = 0
     toolCount = 0
     errors = 0
@@ -554,6 +555,7 @@ function Parse($f, $source, $tailBytes = 262144) {
             try {
               $path = [IO.Path]::GetFullPath([IO.Path]::Combine($a.cwd, "$edit"))
               if ($a.edits -notcontains $path -and $a.edits.Count -lt 32) { $a.edits += $path }
+              $a.editTimes[$path] = Get-RowTicks $j
               if (!$fn) { $fn = [IO.Path]::GetFileName($path) }
             } catch {}
           }
@@ -675,7 +677,10 @@ function Get-Agents {
     } catch { continue }
   }
   # Build the recent marker index once. Old files usually need no other I/O.
+  # A session without activity leaves the floor after 30 minutes. A finished one stays longer, so its result is not missed.
   $cutoff=$nowUtc.AddMinutes(-30)
+  $kept=$nowUtc.AddHours(-4)
+  $late=@()
   $signals=@{}
   foreach ($marker in Get-ChildItem -LiteralPath $state -File -Filter '*.hooked') {
     if ($marker.LastWriteTimeUtc -ge $cutoff) { $signals[$marker.BaseName]=$marker.LastWriteTimeUtc }
@@ -693,7 +698,7 @@ function Get-Agents {
       $mtime = $f.LastWriteTimeUtc
       $live=if ($src[0] -eq 'codex') { $desktopRows[$f.Name] }
       if ($live.internal -and !$pending.ContainsKey($f.BaseName)) { $script:internalCount++; continue }
-      if ($mtime -lt $cutoff -and !$live -and !$signals.ContainsKey($f.BaseName) -and !$pending.ContainsKey($f.BaseName) -and !$standby[$f.BaseName].open) {
+      if (($mtime -lt $kept -or ($mtime -lt $cutoff -and $f.FullName -like '*\subagents\*')) -and !$live -and !$signals.ContainsKey($f.BaseName) -and !$pending.ContainsKey($f.BaseName) -and !$standby[$f.BaseName].open) {
         $cache.Remove($f.FullName)
         continue
       }
@@ -710,7 +715,8 @@ function Get-Agents {
       # Keep the existing session horizon as a fallback for missing terminal events.
       $waitSince = if ($src[0] -eq 'claude') { $cutoff } else { $mtime.AddSeconds(-5) }
       $asking = [IO.File]::GetLastWriteTimeUtc("$mark.wait") -ge $waitSince
-      if ($age -gt 1800 -and !$pending.ContainsKey($f.BaseName) -and !$standby[$f.BaseName].open) {
+      $stays = $pending.ContainsKey($f.BaseName) -or $standby[$f.BaseName].open
+      if ($age -gt 14400 -and !$stays) {
         $cache.Remove($f.FullName)
         continue
       }
@@ -748,6 +754,10 @@ function Get-Agents {
               foreach ($field in 'kind','now','reason','apiError','atWait','hiddenWait','pending','lastError','errors','edits','files','log') { $d[$field]=$old.data[$field] }
             }
           }
+          # Edits from earlier turns still matter to another agent in the same folder. Keep those that scrolled out of the tail too.
+          $hour=$nowUtc.AddHours(-1).Ticks
+          if ($old -and $len -ge $old.len) { foreach ($path in $old.data.editTimes.Keys) { if (!$d.editTimes.ContainsKey($path)) { $d.editTimes[$path]=$old.data.editTimes[$path] } } }
+          foreach ($path in @($d.editTimes.Keys)) { if ($d.editTimes[$path] -lt $hour) { $d.editTimes.Remove($path) } }
           # An open call can scroll out of the part that was read. After a bigger jump its answer may be missing too.
           if ($old -and $len -ge $old.len -and $len - $old.len -le 262144 -and $d.waitsOver -notcontains '*') {
             foreach ($id in @($old.data.waits.Keys)) {
@@ -776,6 +786,9 @@ function Get-Agents {
         # Desktop history can already show a newer turn or another step than the transcript.
         if ($a.signal -eq 'Codex desktop' -and ($live.started -gt ([DateTimeOffset]$mtime).ToUnixTimeMilliseconds()+1000 -or
             (!$live.finishedItem -and $live.item -in 'commandExecution','fileChange','webSearch','collabAgentToolCall','agentMessage'))) { $a.atWait=$false }
+        $hour=$nowUtc.AddHours(-1).Ticks
+        $a.earlierEdits=@($a.editTimes.Keys | Where-Object { $a.editTimes[$_] -ge $hour -and $a.edits -notcontains $_ } | Sort-Object { $a.editTimes[$_] } -Descending | Select-Object -First 32)
+        $a.Remove('editTimes')
         Set-OfficeName $a
         if (Test-Path -LiteralPath "$mark.hooked") {
           $a.hookAge=[int][Math]::Max(0,($nowUtc-$hookTime).TotalSeconds)
@@ -845,12 +858,18 @@ function Get-Agents {
         }
         if ($a.kind -notin 'wait','done') { $a.reason = '' }
         $a.Remove('apiError')
+        if ($age -gt 1800 -and !$stays) {
+          # Something to look at, or a question that only the user can answer.
+          if (!$a.sub -and ($a.kind -eq 'done' -or ($a.kind -eq 'wait' -and $a.reason -eq 'question'))) { $late += $a }
+          continue
+        }
         $out += $a
       } catch {
         Write-Log "Get-Agents error on $($f.FullName): $($_.Exception.Message)"
       }
     }
   }
+  $out += @($late | Sort-Object { $_.age } | Select-Object -First 8)
   Set-Listening $out
   return $out
 }

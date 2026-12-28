@@ -512,14 +512,14 @@ function conflictGroups() {
   const groups=new Map();
   for(const a of agents) {
     if (!a.cwd||state(a)>=2) continue;
-    for(const file of a.edits||[]) {
+    for(const file of allEdits(a)) {
       const key=JSON.stringify([projectKey(a),file.toLowerCase()]);
       if (!groups.has(key)) groups.set(key,{file,members:[]});
       const group=groups.get(key);
       if (!group.members.includes(a)) group.members.push(a);
     }
   }
-  return [...groups.values()].filter(g=>g.members.length>1);
+  return [...groups.values()].filter(g=>g.members.length>1 && g.members.some(a=>hasEdit(a.edits,g.file)));
 }
 function showConflict(group) {
   if (!group) return toast('This overlap is no longer active.');

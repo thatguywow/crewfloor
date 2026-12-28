@@ -398,6 +398,39 @@ agent(dir,cwd,role,'listen',{until:+ms?Date.now()+Number(ms):0});
   Set-Mark $lead 'event' 'Interrupt'
   [IO.File]::SetLastWriteTimeUtc("$state\$([IO.Path]::GetFileNameWithoutExtension($lead)).hooked",[DateTime]::UtcNow.AddSeconds(5))
   Test-Reason $lead 'done' 'stopped' 'Interrupt hook over desktop history'
+  Write-Host '== How long a session stays'
+  Clear-Sessions
+  $done=New-ClaudePath; $codexDone=New-CodexPath; $quiet=New-ClaudePath; $asks=New-ClaudePath
+  $helper=Join-Path $claude "projects\fixture\$([guid]::NewGuid())\subagents\agent-a1b2c3d4e5f60718.jsonl"
+  foreach ($age in 1200,7200,15000) {
+    Save-Rows $done (New-Prompt),(New-Reply) $age
+    Save-Rows $codexDone (New-CodexHead),(New-CodexRow @{type='task_complete'}) $age
+    Save-Rows $quiet (New-Prompt),(New-Call 'Bash' 'k1') $age
+    Save-Rows $asks (New-Prompt),(New-Call 'AskUserQuestion' 'k2') $age
+    Save-Rows $helper (New-Prompt),(New-Reply) $age
+    $here=@(Get-Agents | ForEach-Object { $_.id })
+    $want=if ($age -eq 1200) { $done,$codexDone,$quiet,$asks,$helper } elseif ($age -eq 7200) { $done,$codexDone,$asks } else { @() }
+    Check (!(Compare-Object @($want) $here)) "After $($age/60) minutes: $(@($want).Count) of 5 sessions"
+  }
+  Clear-Sessions
+  $many=foreach ($n in 1..12) { $path=New-ClaudePath; Save-Rows $path (New-Prompt),(New-Reply) (3600+$n*60); $path }
+  Check (!(Compare-Object $many[0..7] @(Get-Agents | ForEach-Object { $_.id }))) 'Only the eight latest finished sessions stay'
+  $null=Act @{action='dismiss';id=$many[0]}
+  Check (@(Get-Agents | ForEach-Object { $_.id }) -notcontains $many[0]) 'A finished session can be dismissed'
+
+  Write-Host '== Edits from earlier turns'
+  Clear-Sessions
+  $lead=New-ClaudePath
+  function New-Edit($file,$id,$ago=0) { New-Row 'assistant' @{role='assistant';stop_reason='tool_use';content=@(@{type='tool_use';id=$id;name='Edit';input=@{file_path=(Join-Path $cwd $file)}})} $ago }
+  Save-Rows $lead (New-Prompt),(New-Edit 'old.js' 'd0' 4000),(New-Edit 'a.js' 'd1' 600),(New-Edit 'b.js' 'd2' 500)
+  $card=Get-Card $lead
+  Check ($card.edits.Count -eq 3 -and !$card.earlierEdits.Count -and !$card.ContainsKey('editTimes')) 'Edits of this turn are current'
+  Add-Rows $lead (New-Prompt 'Next task'),(New-Edit 'b.js' 'd3')
+  $card=Get-Card $lead
+  Check ("$($card.edits | Split-Path -Leaf)" -eq 'b.js' -and "$($card.earlierEdits | Split-Path -Leaf)" -eq 'a.js') 'A new prompt keeps the edits of the last hour apart from its own'
+  Add-Rows $lead (New-Prompt ('x'*300000))
+  Check ("$(@((Get-Card $lead).earlierEdits | Split-Path -Leaf | Sort-Object))" -eq 'a.js b.js') 'Edits that scrolled out of the tail are kept'
+
   Write-Host '== Listening in the background'
   Clear-Sessions
   $lead=New-ClaudePath
@@ -415,7 +448,7 @@ agent(dir,cwd,role,'listen',{until:+ms?Date.now()+Number(ms):0});
   Check (!(Get-Card $lead).listening) 'A file nobody refreshes is not a listener'
   [IO.File]::WriteAllText($file,'{broken')
   Check (!(Get-Card $lead).listening) 'A damaged file is ignored'
-  Save-Rows $lead (New-Prompt),(New-Reply) 3600
+  Save-Rows $lead (New-Prompt),(New-Reply) 18000
   Set-Standby
   Check (!(Get-Card $lead)) 'An idle session still leaves the floor'
   Set-Standby @{open=$true}

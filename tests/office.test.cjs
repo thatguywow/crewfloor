@@ -200,6 +200,14 @@ Object.assign(agents[1],{cwd:'C:/b/client',edits:['src/app.js']});
 assert.equal(office.overlaps(agents[0]),'');
 agents[1].cwd='c:/a/CLIENT';
 assert.equal(office.overlaps(agents[0]),'app.js');
+// A warning survives a new prompt, until neither agent touches the file in its current turn.
+Object.assign(agents[0],{edits:[],earlierEdits:['src/APP.js']});
+assert.equal(office.overlaps(agents[0]),'app.js');
+assert.equal(office.overlaps(agents[1]).toLowerCase(),'app.js');
+Object.assign(agents[1],{edits:[],earlierEdits:['src/app.js']});
+assert.equal(office.overlaps(agents[0]),'');
+Object.assign(agents[0],{edits:['src/app.js'],earlierEdits:[]});
+Object.assign(agents[1],{edits:['src/app.js'],earlierEdits:[]});
 // A lead with an open wait stays at its desk. It holds a file claim only while it also works.
 for (const [change,shared] of [[{kind:'done',awaiting:true},''],[{kind:'done',awaiting:false},''],[{kind:'type',awaiting:true},''],[{kind:'type',awaiting:false},'app.js']]) {
   Object.assign(agents[1],{listening:true,...change});

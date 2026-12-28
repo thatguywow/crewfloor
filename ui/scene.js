@@ -158,13 +158,17 @@ function budgetLine(key) {
 function usageLabel(a) {
   return `${a.usageScope==='session'?'Session':a.usageScope==='demo'?'Demo':'Latest'} est. ${fmtCost(estCost(a))}`;
 }
+// Edits from the last hour, including earlier turns. A warning needs one of the two in a current turn.
+const allEdits=a=>[...a.edits||[],...a.earlierEdits||[]];
+const hasEdit=(list,file)=>(list||[]).some(e=>e.toLowerCase()===file.toLowerCase());
 function overlaps(a) {
-  if (!a.cwd || state(a)>=2 || !a.edits?.length) return '';
+  if (!a.cwd || state(a)>=2) return '';
+  const mine=allEdits(a);
   const shared=new Set();
   for(const other of agents) {
     if (other.id===a.id || state(other)>=2 || projectKey(other)!==projectKey(a)) continue;
-    for(const f of other.edits||[]) {
-      if(a.edits.some(e=>e.toLowerCase()===f.toLowerCase())) shared.add(f.split(/[\\/]/).pop());
+    for(const f of allEdits(other)) {
+      if(hasEdit(mine,f) && (hasEdit(a.edits,f) || hasEdit(other.edits,f))) shared.add(f.split(/[\\/]/).pop());
     }
   }
   return [...shared].join(', ');
