@@ -19,12 +19,12 @@ function taskStatus(t) {
   const pending=t.state==='submitted'?'review pending':'not accepted';
   return `${taskText[t.state]||t.state} · waiting for ${who} · ${t.delivered_at?'delivered '+contactTime(t.delivered_at)+', '+pending:'not delivered yet'}`;
 }
-function connectionText(source,set,seen,listening) {
+function connectionText(source,set,seen,listening,wakes) {
   if (listening) return 'Listening now';
   const used=seen?' · last used '+contactTime(seen):'';
   // Earlier use is history. It does not show that a session is connected now.
   if (!set) return 'No current Crewfloor entry in this folder'+used;
-  if (used) return 'Set up'+used;
+  if (used) return 'Set up'+used+(wakes?'. Listens again after your next message to it here':'');
   if (source==='opencode') return 'Ready. Restart OpenCode in this folder';
   return source==='codex'?'Ready. Restart Codex in this folder. It must be a trusted project':'Ready. Restart Claude Code in this folder and allow the crewfloor server';
 }
@@ -130,10 +130,11 @@ const suggestCrew=(r,used,openCode)=>{
   return r.enabled || Object.keys(r.seen||{}).length || crew.join()!=='codex,claude' || found.length!==2?crew:found;
 };
 const pickedCrew=box=>[...box.querySelectorAll('[data-crew]')].filter(i=>i.checked).map(i=>i.dataset.crew);
-// Who can lead whom. Two agents give two choices.
-// With three, one can also lead both others.
-const pairOptions=crew=>(crew.length>2?[...crew].sort((a,b)=>(b==='claude')-(a==='claude')).map(lead=>`<option value="${lead}:all">${providerName(lead)} leads, ${crewNames(crew.filter(s=>s!==lead))} work</option>`).join(''):'')+crew.flatMap(lead=>crew.filter(s=>s!==lead).map(does=>[lead,does])).sort(([a],[b])=>(b==='claude')-(a==='claude'))
-  .map(([lead,does])=>`<option value="${lead}:${does}">${providerName(lead)} leads, ${providerName(does)} works</option>`).join('');
+// The chosen agents take part, one leads and the others work. An agent that is not chosen is never offered.
+const pairOptions=crew=>[...crew].sort((a,b)=>(b==='claude')-(a==='claude')).map(lead=>[lead,crew.filter(s=>s!==lead)]).filter(([,rest])=>rest.length)
+  .map(([lead,rest])=>`<option value="${lead}:${rest.length>1?'all':rest[0]}">${providerName(lead)} leads, ${crewNames(rest)} ${rest.length>1?'work':'works'}</option>`).join('');
+const introText=crew=>crew?`Ready. ${crewNames(crew)} share this folder, and you do not have to give them a task or instructions here. Each one listens once you have written to it in this folder. Ask any of them to involve another whenever you like.`
+  :'Your agents can share tasks and updates in this folder. One leads, the others work, and the lead reviews it.';
 const wakeNote='This project was connected before idle agents could be woken. Update it once, and Claude Code hears the other agent even after its turn has ended.';
 const standbyText={shared:'During shared work',always:'Whenever another agent is around',off:'Never'};
 const standbyNote={shared:'Crewfloor wakes Codex when something arrives. An older Codex version listens by itself instead while you share work.',
@@ -158,13 +159,13 @@ async function panelRequest(anchor,body) {
 const isLinked=r=>!!(r.enabled && crewOf(r).every(s=>r.configured?.[s]));
 function bridgeHtml(r) {
   const tasks=r.tasks||[], set=r.configured||{}, linked=isLinked(r), crew=crewOf(r), claude=crew.includes('claude');
-  return `${r.enabled?crew.map(s=>`<p><b>${providerName(s)}</b> · ${esc(connectionText(s,set[s],r.seen?.[s],r.listening?.[s]))}</p>`).join(''):''}
+  return `${r.enabled?crew.map(s=>`<p><b>${providerName(s)}</b> · ${esc(connectionText(s,set[s],r.seen?.[s],r.listening?.[s],s==='opencode'||(s==='claude'&&set.wake)))}</p>`).join(''):''}
       ${linked?'':`<div id="crewPick" class="review-item"><b>Agents that work together here</b>${crewPicker(r.suggested||crew)}</div><p class="fine">${connectNote}</p>`}
       <div class="review-actions">${linked?'':'<button id="bridgeConnect" class="primary">Connect</button>'}
         ${r.enabled?'<button id="bridgeRefresh">Refresh</button><button id="bridgeOff">Disconnect</button>':''}</div>
       ${linked?'':'<details class="review-item" id="bridgeSetup"><summary>Set up by hand instead</summary><div></div></details>'}
       ${linked&&claude&&!set.wake?`<div class="review-item"><p>${wakeNote}</p><div class="review-actions"><button id="bridgeWake" class="primary">Update this project</button></div></div>`:''}
-      ${linked?`<details class="review-item" id="crewPick"><summary>Agents here: ${crewNames(crew)}</summary>${crewPicker(crew)}<div class="review-actions"><button id="crewSave">Save</button></div></details>`:''}
+      ${linked?`<details class="review-item" id="crewPick"><summary>Connected agents: ${crewNames(crew)}</summary><p class="fine">Save after adding or removing one, then restart its session here.</p>${crewPicker(crew)}<div class="review-actions"><button id="crewSave">Save</button></div></details>`:''}
       ${linked&&crew.includes('codex')?`<div class="review-item"><label for="standby">Codex listens</label>
         <select id="standby">${Object.entries(standbyText).map(([k,v])=>`<option value="${k}" ${k===(r.standby||'shared')?'selected':''}>${v}</option>`).join('')}</select>
         <p class="fine">${standbyNote[r.standby||'shared']}${set.wake&&claude?` ${crewNames(crew.filter(s=>s!=='codex'))} always ${crew.length>2?'listen':'listens'} in the background, without using tokens.`:''}</p></div>`:''}
@@ -175,17 +176,18 @@ function showBridge(cwd) {
   if (!cwd || demo || sharing) return;
   showPanel('Agent bridge',`
     <p class="proj-path">${esc(cwd)}</p>
-    <p class="fine">Your agents can share tasks and updates in this folder. Tell one of them what you want and who should lead. Another one does the work, and the lead reviews it.</p>
-    <form id="bridgeStart" hidden><label for="startBrief">What should they work on together?</label>
+    <p class="fine" id="bridgeIntro">${introText()}</p>
+    <details id="bridgeTask" class="review-item" hidden><summary>Give them a task now · optional</summary><form id="bridgeStart"><label for="startBrief">What should they work on together?</label>
       <textarea id="startBrief" rows="3" maxlength="6000" placeholder="Goal, files and what done looks like"></textarea>
-      <label for="startLead">Who leads and who does the work</label><div class="review-actions"><select id="startLead"></select>
-        <button class="primary">Start</button></div></form>
+      <div id="startCrew"></div><label for="startLead">Who leads and who does the work</label><div class="review-actions"><select id="startLead"></select>
+        <button class="primary">Start</button></div></form></details>
     <div id="bridgeBody" aria-live="polite">Loading…</div>`);
   const box=$('#bridgeBody'), form=$('#bridgeStart');
   form.onsubmit=async e=>{
     e.preventDefault();
     const field=$('#startBrief'), button=form.querySelector('button');
     if (!field.value.trim()) { field.focus(); return; }
+    if (!$('#startLead').value) { $('#reviewNotice').textContent='Choose at least two agents.'; return; }
     button.disabled=true;
     const r=await bridgeRequest(form,cwd,'start',{...Object.fromEntries($('#startLead').value.split(':').map((s,i)=>[['lead','worker'][i],s])),brief:field.value});
     button.disabled=false;
@@ -193,9 +195,20 @@ function showBridge(cwd) {
   };
   const wire=(r,run)=>{
     const tasks=r.tasks||[], linked=isLinked(r);
-    form.hidden=!linked; // Outside the redrawn part, so typing is never lost.
-    const pairs=pairOptions(crewOf(r)), select=$('#startLead');
-    if (select.dataset.pairs!==pairs) { select.innerHTML=pairs; select.dataset.pairs=pairs; }
+    // The form is outside the redrawn part, so typing is never lost.
+    const crew=crewOf(r), taking=$('#startCrew'), select=$('#startLead');
+    $('#bridgeTask').hidden=!linked; $('#bridgeIntro').textContent=introText(linked&&crew);
+    if (taking.dataset.crew!==crew.join()) {
+      taking.dataset.crew=crew.join();
+      const offer=()=>{ // Two of three: the third agent is not in the list.
+        const lead=select.value.split(':')[0];
+        select.innerHTML=pairOptions(crew.length>2?pickedCrew(taking):crew);
+        const same=[...select.options].find(o=>o.value.startsWith(lead+':'));
+        if (lead && same) select.value=same.value;
+      };
+      taking.innerHTML=crew.length>2?'<b>Who takes part</b>'+crew.map(s=>`<label><input type="checkbox" data-crew="${s}" checked> ${providerName(s)}</label>`).join(''):'';
+      taking.onchange=offer; offer();
+    }
     const act=(op,fields={},note)=>run(()=>bridgeRequest(box,cwd,op,fields),note);
     const connect=()=>{
       const agents=pickedCrew($('#crewPick'));
