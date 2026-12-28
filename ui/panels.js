@@ -598,7 +598,8 @@ function renderReview() {
     suggestions.push({a,reason});suggested.add(projectKey(a));
   }
   const count=groups.length+unread.length+runs.filter(j=>['Failed','Timed out','Report ready','No report'].includes(j.status)&&!reviewed.has(j.key)).length;
-  $('#tReview').textContent=count||'';
+  $('#tReview').textContent=count;
+  $('#tReview').className='tab-badge'+(count?' ready':'');
   if (!$('#rules').hidden) renderPasses();
   if (tab!=='review') return;
   const list=$('#reviewList');

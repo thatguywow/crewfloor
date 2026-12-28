@@ -295,6 +295,11 @@ function checkDemoBoot() {
   assert.equal(evaluate('step({kind:"run"})+step({kind:"done"})'),1);
   assert(evaluate('fakeAgents().filter(a=>a.awaiting&&a.listening).length===1 && new Set(fakeAgents().map(a=>agentStatus(a).key)).size>=5'));
   assert(brief.includes('test.js') && !brief.includes('private command') && !brief.includes('src/'));
+  // The Review tab always shows a number. It stands out only when something needs review.
+  evaluate('agents.length=0;agents.push({id:"r",source:"codex",kind:"done",log:[],files:[],now:"Done"});renderReview()');
+  assert.deepEqual([String(get('#tReview').textContent),get('#tReview').className],['1','tab-badge ready']);
+  evaluate('reviewed.add(reviewKey(agents[0]));renderReview()');
+  assert.deepEqual([String(get('#tReview').textContent),get('#tReview').className],['0','tab-badge']);
   evaluate('tickets.push({id:42,cwd:source.cwd,role:"General",handoff:true,text:"<unsafe>"})');
   assert(evaluate('taskQueue()').includes('Open handoff') && !evaluate('taskQueue()').includes('<unsafe>'));
 }
