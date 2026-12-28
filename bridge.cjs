@@ -120,7 +120,7 @@ function transact(dir,create,work) {
 const worker=task=>task.worker;
 // Who must act next. A working task already has its worker, so nothing may be launched for it automatically.
 function turn(task) {
-  if (task.state==='submitted') return task.lead;
+  if (['submitted','planning'].includes(task.state)) return task.lead;
   if (['offered','changes','working'].includes(task.state)) return worker(task);
   return null;
 }
@@ -153,6 +153,7 @@ function view(db,task,full) {
     created_by:task.creator,waiting_for:next,last_actor:task.actor,changed:task.changed,
     // Returned to a client of that role. This does not mean read, accepted or done.
     delivered_at:next?receipt(db,turnItem(task),next):null};
+  if (full && task.state==='planning') out.next_step=`This is the user's whole goal. You lead it, and this task becomes the part for ${agentNames[worker(task)]}. Split the goal, then call assign_task with that part. All agents work in the same folder, so give each one its own files, or assign the next part after the previous one is approved. Cancel a part you do not need.`;
   if (full) Object.assign(out,{brief:task.brief,result:task.result,review:task.review,review_rounds:task.rounds,
     history:db.prepare('SELECT revision,at,actor,kind FROM events WHERE task=? ORDER BY seq').all(task.id)});
   return out;
@@ -288,7 +289,7 @@ function recovery(db,t,now,until) {
   return {since,remindedAt:reminded?.at??null};
 }
 
-function createTask(db,project,creator,lead,does,title,brief,now) {
+function createTask(db,project,creator,lead,does,title,brief,now,planning=false) {
   title=text(title,limits.title,'a title'); brief=text(brief,limits.brief,'a brief');
   db.prepare(`DELETE FROM tasks WHERE state IN ('approved','declined','cancelled') AND changed<?`).run(now-30*day);
   for (const table of ['events','grants','runs','workers']) db.exec(`DELETE FROM ${table} WHERE task NOT IN (SELECT id FROM tasks)`);
@@ -298,7 +299,7 @@ function createTask(db,project,creator,lead,does,title,brief,now) {
   const count=db.prepare("SELECT count(*) AS n FROM tasks WHERE project=? AND state NOT IN ('approved','declined','cancelled')").get(project).n;
   need(count<limits.openTasks,'Too many open tasks. Finish or cancel one first.');
   // The creator already knows the brief, so a task it will do itself starts in progress.
-  const id=randomUUID(), state=creator===does?'working':'offered';
+  const id=randomUUID(), state=planning?'planning':creator===does?'working':'offered';
   db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?,1,0,NULL,NULL,?,?,?,?)').run(id,project,title,brief,lead,state,creator,creator,now,now);
   setWorker(db,id,lead,does);
   db.prepare("INSERT INTO events(task,revision,at,actor,kind) VALUES(?,1,?,?,'created')").run(id,now,creator);
@@ -360,7 +361,8 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
     const {messages}=pending(dir,cwd,project,role,now,false);
     // A task this role already accepted is its own work, not something to wait for.
     return transact(dir,false,db=>({ready:messages>0 || closedTasks(db,project,role,now).length>0 ||
-      db.prepare(allTasks+' WHERE project=?').all(project).some(t=>turn(t)===role && t.state!=='working')}));
+      db.prepare(allTasks+' WHERE project=?').all(project).some(t=>turn(t)===role && t.state!=='working'
+        && !(t.state==='planning' && receipt(db,turnItem(t),role)))})); // A part the lead holds back on purpose is no news either.
   }
   if (op==='check') {
     // A second check shows that the client kept going after the last delivery, so those messages can leave the queue.
@@ -414,6 +416,14 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
       return {task:view(db,next,true)};
     };
     switch (op) {
+      case 'assign': {
+        asLead(); from('planning');
+        const part=text(q.brief,limits.brief,'what this agent should do');
+        // The worker also sees what the user asked for, word for word.
+        Object.assign(task,{title:text(q.title,limits.title,'a title'),brief:`${part}\n\nThe user's whole goal, for context. Do only the part above:\n${task.brief}`});
+        db.prepare('UPDATE tasks SET title=?,brief=? WHERE id=?').run(task.title,task.brief,task.id);
+        return save('assigned',{state:'offered'});
+      }
       case 'accept': asWorker(); from('offered','changes'); return save('accepted',{state:'working'});
       case 'decline': asWorker(); from('offered'); return save('declined',{state:'declined',result:text(q.reason,limits.note,'a reason')});
       case 'submit': asWorker(); from('working'); return save('submitted',{state:'submitted',result:text(q.summary,limits.note,'a summary of the work, checks and gaps')});
@@ -577,10 +587,15 @@ function office(dir,q,now=Date.now()) {
       // Written by the user in the dashboard, so neither agent is its author. The worker is told first.
       need(db.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled,'Connect this project first.');
       need(crewOf(db,project).includes(q.lead),'Choose who leads.');
-      const does=partner(db,project,q.lead,q.worker??undefined);
       const brief=text(q.brief,limits.brief,'what they should work on');
       const line=brief.split('\n')[0].trim();
-      const task=createTask(db,project,'user',q.lead,does,line.length>limits.title?line.slice(0,limits.title-1).trimEnd()+'…':line,brief,now);
+      const title=line.length>limits.title?line.slice(0,limits.title-1).trimEnd()+'…':line, helpers=others(db,project,q.lead);
+      if (q.worker==='all' && helpers.length>1) {
+        // One open part for each helper. The lead splits the goal, so two agents never do the same work.
+        for (const does of helpers) createTask(db,project,'user',q.lead,does,title,brief,now,true);
+        return {worker:q.lead,heard:!!listeners(db,project,now)[q.lead]};
+      }
+      const task=createTask(db,project,'user',q.lead,q.worker==='all'?helpers[0]:partner(db,project,q.lead,q.worker??undefined),title,brief,now);
       return {worker:worker(task),heard:!!listeners(db,project,now)[worker(task)]};
     }
     const task=load(db,project,q.task,q.op==='revoke'?undefined:q.revision);
@@ -596,6 +611,7 @@ function office(dir,q,now=Date.now()) {
       return {};
     }
     if (q.op==='grant') {
+      need(task.state!=='planning','The lead has not handed out this part yet.');
       need(db.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled,'Turn on the bridge for this project first.');
       need(whole(q.runs,1,6) && whole(q.minutes,1,60),'Choose 1 to 6 runs of 1 to 60 minutes.');
       need(typeof q.usd==='number' && q.usd>=0 && q.usd<=25,'Choose a Claude spending cap from 0 (none) to 25 USD.');
@@ -610,6 +626,7 @@ function office(dir,q,now=Date.now()) {
     if (q.op==='lead') {
       need(q.lead!==task.lead,'That provider already leads this task.');
       need(q.lead===task.worker,'Choose the agent that works on this task.');
+      need(task.state!=='planning','The lead has not handed out this part yet.');
       need(task.state!=='submitted','Finish the current review before switching the lead.');
       need(!db.prepare(`SELECT 1 FROM runs WHERE task=? AND status IN ${activeRun}`).get(task.id),'Stop the active run before switching the lead.');
       record(db,task,'user','lead switched',{lead:task.worker,worker:task.lead,state:'offered'},now);

@@ -167,6 +167,12 @@ for (const p of both) for (const make of [more=>state({[other(p)]:absent,[p]:pro
   const pair=state({codex:absent,project:project(linked({crew:['claude','opencode'],configured:{...configured,codex:false},seen:{claude:old,opencode:old}}),{entry:true})});
   assert(view(pair).ready); assert.match(text(pair),/Both agents are connected/);
   assert(!/OpenCode/.test(text(joined())));
+  // With OpenCode on this PC, one other provider is enough to connect, and the user chooses who takes part.
+  for (const gone of ['codex','claude','none']) {
+    const s=state({opencode:true,...gone==='none'?{}:{[gone]:absent}}), out=html(s);
+    assert.equal(page(s).title,'Ready'); assert.match(text(s),/OpenCode has been used on this PC/); assert.match(out,/Connect your agents/); assert.match(out,/data-act="bridge">Choose agents/); assert(!out.includes('data-act="connect"')); assert.equal(out.split('data-act="bridge"').length,2,'one way in');
+  }
+  assert(!html(state({opencode:true,codex:absent,claude:absent})).includes('Choose agents'),'OpenCode alone has nobody to connect to');
 }
 
 // Text from the PC is escaped wherever it appears.

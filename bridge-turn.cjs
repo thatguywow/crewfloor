@@ -97,6 +97,12 @@ function turnEnd(dir,q,now=Date.now()) {
     }
     if (joined) {
       const own=tasks.find(t=>t.state==='working' && worker(t)===role && !nudged(db,id,role,`own:${t.id}:${t.revision}`));
+      // Parts of the user's goal that nobody works on, while no other part is under way.
+      const parts=tasks.filter(t=>t.lead===role), part=parts.every(t=>t.state==='planning') && parts.find(t=>!nudged(db,id,role,`part:${t.id}:${t.revision}`));
+      if (!own && part && under(db,id,role,'told',now)) {
+        mark(db,id,role,'told',parts.map(t=>`part:${t.id}:${t.revision}`),now);
+        return say('A goal from the user still has parts that no agent works on. Call the crewfloor check tool, then hand them out with assign_task or cancel the ones you do not need. If you need the user first, just end your turn.');
+      }
       if (own && under(db,id,role,'told',now)) {
         mark(db,id,role,'told',[`own:${own.id}:${own.revision}`],now);
         return say('You accepted a shared task here and have not submitted it. If the work is finished, call the crewfloor submit_task tool. If you need the user, or another session has this task, just end your turn.');

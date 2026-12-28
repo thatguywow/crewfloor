@@ -6,7 +6,8 @@
 - Confirm with real sessions that Codex wakes from `codex queue` when idle, busy, interrupted and in the background. So far this was tested with stand-ins. Claude Code was woken by its background hook in a real desktop session on 2026-12-28. Its terminal version is still open.
 - Start several agents at once, each in its own worktree.
 - Try the connection plugin in real sessions of both clients, then decide whether it gets its own repository.
-- Try OpenCode as a third agent with the real program. The connection was built from the published interface of version 2.6.7 and tested with a stand-in. After that, show its sessions on the office floor.
+- Use OpenCode as a third agent with a real model, in its own terminal window, and on Mac and Linux. So far the real program (2.6.7) ran on Windows with a scripted local model. After that, show its sessions on the office floor.
+- Let one agent lead the other two with real models on all sides. The hand-out was tested with the real OpenCode and scripted helpers.
 - Bring the dashboard to Mac and Linux by moving its server from PowerShell to Node one part at a time, each compared with the current one. The connection between agents already has no Windows parts.
 - Before a stable release, exercise upgrade and rollback with an existing workflow, hooks, tray shortcut and database. Keep the prior stable release available.
 

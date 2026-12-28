@@ -9,17 +9,18 @@ function readinessNote(source) {
   return 'Found '+(originText[r.origin]||'')+'. '+(launchText[r.launch]||'')+'.';
 }
 
-const taskText={offered:'Offered',working:'In progress',submitted:'Ready for review',changes:'Changes requested',approved:'Approved',declined:'Declined',cancelled:'Cancelled'};
+const taskText={planning:'Planning',offered:'Offered',working:'In progress',submitted:'Ready for review',changes:'Changes requested',approved:'Approved',declined:'Declined',cancelled:'Cancelled'};
 const openTask=t=>!['approved','declined','cancelled'].includes(t.state);
 function taskStatus(t) {
   if (!t.waiting_for) return taskText[t.state]||t.state;
   const who=providerName(t.waiting_for);
+  if (t.state==='planning') return `${taskText.planning} · ${who} ${t.delivered_at?'read the goal and hands out this part':'has not read the goal yet'}`;
   if (t.state==='working') return `${taskText.working} · accepted by ${who}`;
   const pending=t.state==='submitted'?'review pending':'not accepted';
   return `${taskText[t.state]||t.state} · waiting for ${who} · ${t.delivered_at?'delivered '+contactTime(t.delivered_at)+', '+pending:'not delivered yet'}`;
 }
 function connectionText(source,set,seen,listening) {
-  if (listening) return 'Listening for the other agent now';
+  if (listening) return 'Listening now';
   const used=seen?' · last used '+contactTime(seen):'';
   // Earlier use is history. It does not show that a session is connected now.
   if (!set) return 'No current Crewfloor entry in this folder'+used;
@@ -65,8 +66,8 @@ function taskCard(t,i) {
       <pre>${esc(t.brief)}</pre>${t.result?`<b>Result</b><pre>${esc(t.result)}</pre>`:''}${t.review?`<b>Review</b><pre>${esc(t.review)}</pre>`:''}</details>
     ${openTask(t)?`<div class="review-actions">
       ${t.recovery?.canRemind?`<button data-remind="${i}">Remind ${providerName(t.waiting_for)}</button>`:''}
-      ${t.grant?`<button data-revoke="${i}">End approval</button>`:active||t.waiting_for==='opencode'?'':`<button data-approve="${i}">Approve runs</button>`}
-      ${t.state==='submitted'||active?'':`<button data-lead="${i}">Make ${providerName(t.worker)} lead</button>`}
+      ${t.grant?`<button data-revoke="${i}">End approval</button>`:active||t.waiting_for==='opencode'||t.state==='planning'?'':`<button data-approve="${i}">Approve runs</button>`}
+      ${['submitted','planning'].includes(t.state)||active?'':`<button data-lead="${i}">Make ${providerName(t.worker)} lead</button>`}
       <button data-cancel-task="${i}">Cancel task</button></div>`:''}</div>`;
 }
 
@@ -116,16 +117,22 @@ function livePanel(box,{read,html,wire,every,keepOpen=false}) {
   return load;
 }
 
-const connectNote='Connect adds one entry to .mcp.json, .codex/config.toml and .claude/settings.local.json in this folder, and for OpenCode the file .opencode/plugins/crewfloor.js. The agents can then share work here and answer each other without you, which uses their normal quota. Existing entries are kept, with a backup. Each provider may still ask you to allow the server once.';
+const connectNote='Connect changes only the files of the agents you choose, in this folder: .mcp.json and .claude/settings.local.json for Claude Code, .codex/config.toml for Codex, .opencode/plugins/crewfloor.js for OpenCode. The agents can then share work here and answer each other without you, which uses their normal quota. Existing entries are kept, with a backup. Each provider may still ask you to allow the server once.';
 const connectDone='Connected. Restart the open sessions of these agents in this folder once.';
 const allAgents=['codex','claude','opencode'];
 const crewOf=r=>r.crew?.length?r.crew:['codex','claude'];
 const crewNames=list=>list.map(providerName).join(', ').replace(/, ([^,]*)$/,' and $1');
 // Any two or all three. OpenCode 2 is found by its settings folder, which says nothing about whether it is signed in.
 const crewPicker=crew=>allAgents.map(s=>`<label><input type="checkbox" data-crew="${s}" ${crew.includes(s)?'checked':''}> ${providerName(s)}${s==='opencode'?' · version 2 or later':''}</label>`).join('');
+// Before the first connection, tick the two agents that were used on this PC. With one or three of them the user decides.
+const suggestCrew=(r,used,openCode)=>{
+  const crew=crewOf(r), found=allAgents.filter(s=>s==='opencode'?openCode:used.includes(s));
+  return r.enabled || Object.keys(r.seen||{}).length || crew.join()!=='codex,claude' || found.length!==2?crew:found;
+};
 const pickedCrew=box=>[...box.querySelectorAll('[data-crew]')].filter(i=>i.checked).map(i=>i.dataset.crew);
 // Who can lead whom. Two agents give two choices.
-const pairOptions=crew=>crew.flatMap(lead=>crew.filter(s=>s!==lead).map(does=>[lead,does])).sort(([a],[b])=>(b==='claude')-(a==='claude'))
+// With three, one can also lead both others.
+const pairOptions=crew=>(crew.length>2?[...crew].sort((a,b)=>(b==='claude')-(a==='claude')).map(lead=>`<option value="${lead}:all">${providerName(lead)} leads, ${crewNames(crew.filter(s=>s!==lead))} work</option>`).join(''):'')+crew.flatMap(lead=>crew.filter(s=>s!==lead).map(does=>[lead,does])).sort(([a],[b])=>(b==='claude')-(a==='claude'))
   .map(([lead,does])=>`<option value="${lead}:${does}">${providerName(lead)} leads, ${providerName(does)} works</option>`).join('');
 const wakeNote='This project was connected before idle agents could be woken. Update it once, and Claude Code hears the other agent even after its turn has ended.';
 const standbyText={shared:'During shared work',always:'Whenever another agent is around',off:'Never'};
@@ -152,7 +159,7 @@ const isLinked=r=>!!(r.enabled && crewOf(r).every(s=>r.configured?.[s]));
 function bridgeHtml(r) {
   const tasks=r.tasks||[], set=r.configured||{}, linked=isLinked(r), crew=crewOf(r), claude=crew.includes('claude');
   return `${r.enabled?crew.map(s=>`<p><b>${providerName(s)}</b> · ${esc(connectionText(s,set[s],r.seen?.[s],r.listening?.[s]))}</p>`).join(''):''}
-      ${linked?'':`<div id="crewPick" class="review-item"><b>Agents that work together here</b>${crewPicker(crew)}</div><p class="fine">${connectNote}</p>`}
+      ${linked?'':`<div id="crewPick" class="review-item"><b>Agents that work together here</b>${crewPicker(r.suggested||crew)}</div><p class="fine">${connectNote}</p>`}
       <div class="review-actions">${linked?'':'<button id="bridgeConnect" class="primary">Connect</button>'}
         ${r.enabled?'<button id="bridgeRefresh">Refresh</button><button id="bridgeOff">Disconnect</button>':''}</div>
       ${linked?'':'<details class="review-item" id="bridgeSetup"><summary>Set up by hand instead</summary><div></div></details>'}
@@ -171,7 +178,7 @@ function showBridge(cwd) {
     <p class="fine">Your agents can share tasks and updates in this folder. Tell one of them what you want and who should lead. Another one does the work, and the lead reviews it.</p>
     <form id="bridgeStart" hidden><label for="startBrief">What should they work on together?</label>
       <textarea id="startBrief" rows="3" maxlength="6000" placeholder="Goal, files and what done looks like"></textarea>
-      <div class="review-actions"><select id="startLead" aria-label="Who leads"></select>
+      <label for="startLead">Who leads and who does the work</label><div class="review-actions"><select id="startLead"></select>
         <button class="primary">Start</button></div></form>
     <div id="bridgeBody" aria-live="polite">Loading…</div>`);
   const box=$('#bridgeBody'), form=$('#bridgeStart');
@@ -228,7 +235,10 @@ function showBridge(cwd) {
       if (d.cancelTask) { const t=pick(d.cancelTask); if (confirm('Cancel this shared task?')) act('cancel',{task:t.id,revision:t.revision},'Task cancelled.'); }
     };
   };
-  const load=livePanel(box,{read:()=>bridgeRequest(box,cwd,'list'),html:bridgeHtml,wire,every:4000});
+  const load=livePanel(box,{read:async()=>{
+    const r=await bridgeRequest(box,cwd,'list');
+    return r && {...r,suggested:suggestCrew(r,[...agents,...projects].map(a=>a.source),openCode)};
+  },html:bridgeHtml,wire,every:4000});
 }
 
 function approveRuns(cwd,t) {

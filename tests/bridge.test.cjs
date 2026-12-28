@@ -487,7 +487,7 @@ function panel() {
   assert.notEqual(html(state),html({...state,listening:{codex:true}}));
   const live={...state,listening:{codex:true},listeningUntil:{codex:120000}};
   assert.equal(html(live),html({...live,seen:{...state.seen,codex:120000},listeningUntil:{codex:180000}}));
-  assert.equal(say('codex',true,60000,true),'Listening for the other agent now');
+  assert.equal(say('codex',true,60000,true),'Listening now');
   const upToDate={...state,configured:{codex:true,claude:true,wake:true}};
   assert(/id="bridgeWake"/.test(html(state)) && !/bridgeWake|cannot|by hand/.test(html(upToDate)) && /without using tokens/.test(html(upToDate)));
   for (const mode of ['shared','always','off']) assert.match(html({...upToDate,standby:mode}),new RegExp(`value="${mode}" selected`));
@@ -499,7 +499,10 @@ function panel() {
   assert.equal(crew.filter(s=>html(three).includes(`<b>${s}</b>`)).length,3); assert.match(html(three),/Agents here: codex, claude and opencode/); assert.match(html(three),/claude and opencode always listen in/);
   assert.match(html({...three,configured:{...three.configured,opencode:false}}),/id="bridgeConnect"/);
   const pairs=vm.runInNewContext('const providerName=s=>s;'+code.slice(code.indexOf('const allAgents'),code.indexOf('const wakeNote'))+'\npairOptions');
-  assert.deepEqual([pairs(crew),pairs(['codex','claude'])].map(t=>[...t.matchAll(/value="([^"]+)"/g)].map(m=>m[1])),[['claude:codex','claude:opencode','codex:claude','codex:opencode','opencode:codex','opencode:claude'],['claude:codex','codex:claude']]);
+  const suggest=vm.runInNewContext('const providerName=s=>s;'+code.slice(code.indexOf('const allAgents'),code.indexOf('const wakeNote'))+'\nsuggestCrew'), fresh={enabled:false,seen:{},crew:['codex','claude']};
+  for (const [r,used,openCode,want] of [[fresh,['claude'],true,'claude,opencode'],[fresh,['codex','user'],true,'codex,opencode'],[fresh,['codex','claude'],true,'codex,claude'],[fresh,['claude'],false,'codex,claude'],[{...fresh,enabled:true},['claude'],true,'codex,claude'],[{...fresh,crew},['claude'],true,'codex,claude,opencode']])
+    assert.equal(Array.from(suggest(r,used,openCode)).join(),want);
+  assert.deepEqual([pairs(crew),pairs(['codex','claude'])].map(t=>[...t.matchAll(/value="([^"]+)"/g)].map(m=>m[1])),[['claude:all','codex:all','opencode:all','claude:codex','claude:opencode','codex:claude','codex:opencode','opencode:codex','opencode:claude'],['claude:codex','codex:claude']]);
   const alone={...three,crew:['claude','opencode'],configured:{claude:true,opencode:true,codex:false,wake:true}};
   assert.doesNotMatch(html(alone),/id="standby"|bridgeConnect|<b>codex/);
   const job={title:'t',lead:'claude',worker:'opencode',state:'offered',waiting_for:'opencode'};

@@ -7,7 +7,9 @@ const setupNames=list=>list.map(providerName).join(', ').replace(/, ([^,]*)$/,' 
 const setupCrew=b=>b?.crew?.length?b.crew:setupProviders;
 // The user chose to connect if sharing is on or the project files hold the entry that this PC writes. Any other entry may
 // come from a teammate. It counts only while the connection cannot be read, and only if there are two agents to connect.
-const setupChosen=s=>{ const b=s.project?.bridge; return !!(b?b.enabled||b.configured.codex||b.configured.claude||b.configured.opencode:s.project?.entry && setupProviders.every(p=>s[p].ran)); };
+const setupChosen=s=>{ const b=s.project?.bridge; return !!(b?b.enabled||b.configured.codex||b.configured.claude||b.configured.opencode:s.project?.entry && setupPair(s)); };
+// Two agents to connect. OpenCode counts once its folders exist here.
+const setupPair=s=>setupProviders.filter(p=>s[p].ran).length+(s.opencode?1:0)>1;
 
 // Pure, so the order and wording can be tested without a browser.
 // Required steps come first, in the order a user meets them. Optional ones never block readiness.
@@ -22,6 +24,7 @@ function setupSteps(s) {
   if (!ran.length) add('pc','todo',`No session was found on this PC yet${folders.length?`. There is only a settings folder for ${setupNames(folders)}`:''}`,
     {next:'Open Codex or Claude Code, sign in and start a session. One of them is enough'});
   for (const p of ran) add('pc','done',`${providerName(p)} has run on this PC`);
+  if (s.opencode) add('pc','done','OpenCode has been used on this PC. Its version and sign-in are not checked',{optional});
   for (const p of ran) {
     const v=s[p], name=providerName(p);
     if (v.hooks==='unreadable') add('hooks','todo',`${name} hook settings could not be read. Fix the ${p==='codex'?'hooks.json':'settings.json'} file`,{optional,action:'config',provider:p,label:'Open file'});
@@ -66,11 +69,11 @@ function setupSteps(s) {
     }
   } else {
     // Some project is connected, so its state is not known until the user picks it.
-    const pick=!s.project && s.linked && ran.length===2;
+    const pair=setupPair(s), pick=!s.project && s.linked && pair;
     if (pick) add('bridge','unknown','A project on this PC has a connection, but no project is chosen',{title:'Choose a project',next:'Choose a project above to check its connection'});
     // An offer, never a task. It appears only when there are two agents to connect.
     const entry=s.project?.entry && `This project has a Crewfloor entry, but sharing ${b?'is off on this PC':'could not be checked'}`;
-    const offer=ran.length===2 && !pick, use='Only project notes and connecting two agents need it';
+    const offer=pair && !pick, use='Only project notes and connecting two agents need it';
     const part=offer && n.state!=='ready'?'offer':'more';
     if (n.state==='ready') add(part,'done',`Node.js ${n.version}${n.path?' at '+n.path:''}. ${use}`,{optional});
     else if (n.state==='unknown') add(part,'unknown',`Node.js could not be checked. ${use}`,{optional,...again});
@@ -78,7 +81,7 @@ function setupSteps(s) {
     if (offer && n.state==='ready') {
       if (!s.project) add('offer','info','Choose a project above to check its connection, or to connect them there',{optional});
       else if (!b) add('offer','unknown',`The connection could not be checked. ${s.project.problem||''}`.trim(),{optional,...again});
-      else add('offer','info',entry||'Not connected in this project',{optional,action:'connect',label:'Connect'});
+      else add('offer','info',entry||'Not connected in this project',{optional,...s.opencode?{action:'bridge',label:'Choose agents'}:{action:'connect',label:'Connect'}});
     } else if (entry) add('more','info',entry,{optional});
   }
   for (const p of ran) {
@@ -114,10 +117,10 @@ function setupHtml(s) {
       ${!ready && s.project?.bridge?.enabled?'<p class="fine">No longer using them together? You can disconnect them in Bridge.</p>':''}</div>`:''}
     <div class="review-item"><b>This PC</b>${lines('pc')}
       ${steps.some(t=>t.part==='hooks' && t.state!=='done')?'<p class="fine">Hooks are optional. With them you see live activity, send messages to a session and answer approvals here.'+(chosen?' Codex also needs them to go on with shared work by itself.':'')+'</p>':''}${hooks}</div>
-    ${offer?`<div class="review-item"><b>Connect Codex and Claude Code · optional</b>
-      <p>Lets the two share tasks and messages in one project. Skip this if you use them separately.</p>${offer}</div>`:''}
+    ${offer?`<div class="review-item"><b>Connect ${s.opencode?'your agents':'Codex and Claude Code'} · optional</b>
+      <p>Lets ${s.opencode?'them':'the two'} share tasks and messages in one project. Skip this if you use them separately.</p>${offer}</div>`:''}
     ${more?`<details class="review-item"><summary>More details · optional</summary>${more}</details>`:''}
-    <div class="review-actions">${s.project?.added?'<button data-act="remove">Remove folder</button>':''}${s.project && (chosen||ran.length===2||s.opencode)?'<button data-act="bridge">Open Bridge</button>':''}<button data-act="again">Check again</button></div>`;
+    <div class="review-actions">${s.project?.added?'<button data-act="remove">Remove folder</button>':''}${s.project && (chosen||(setupPair(s)&&!s.opencode))?'<button data-act="bridge">Open Bridge</button>':''}<button data-act="again">Check again</button></div>`;
 }
 
 // Only folders the user works in. The server also knows its own install folder, which is never a project to connect.

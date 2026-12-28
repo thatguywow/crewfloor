@@ -132,6 +132,40 @@ function threeAgents() {
   assert(fs.readFileSync(text,'utf8').endsWith('// mine\n'));
 }
 
+// One agent leads both others. The goal waits with the lead until it has split it.
+function leadsBoth() {
+  const s=store('orchestra'); s.user('connect',{agents:all});
+  for (const lead of all) {
+    const [a,b]=all.filter(r=>r!==lead), goal='Build the shop\nWith a cart and a header';
+    assert.deepEqual(s.user('start',{lead,worker:'all',brief:goal}),{worker:lead,heard:false});
+    assert.deepEqual([s.as(a,'waiting').waiting.tasks,s.as(b,'waiting').waiting.tasks,s.as(lead,'waiting').waiting.tasks],[0,0,2]);
+    assert(s.as(lead,'ready').ready);
+    const parts=s.as(lead,'check').tasks; assert.deepEqual(parts.map(t=>[t.state,t.worker,t.waiting_for]),[['planning',a,lead],['planning',b,lead]]);
+    assert.match(parts[0].next_step,/assign_task/); assert(!s.as(lead,'ready').ready,'a part held back does not end every wait');
+    const [one,two]=parts, base={task_id:one.id,revision:1};
+    assert.throws(()=>s.as(a,'accept',base),/Not possible while the task is planning/);
+    assert.throws(()=>s.as(a,'assign',{...base,title:'t',brief:'b'}),/Only the current lead/);
+    assert.throws(()=>s.user('grant',{task:one.id,revision:1,runs:1,minutes:5,usd:0}),/not handed out/);
+    assert.throws(()=>s.user('lead',{task:one.id,revision:1,lead:a}),/not handed out/);
+    assert.throws(()=>s.as(lead,'transfer',base),/planning/);
+    const given=s.as(lead,'assign',{...base,title:'Cart',brief:'Only cart.html'}).task;
+    assert.deepEqual([given.state,given.title,given.waiting_for,given.next_step],['offered','Cart',a,undefined]);
+    assert(given.brief.startsWith('Only cart.html') && given.brief.endsWith(goal));
+    assert.throws(()=>s.as(lead,'assign',{...base,revision:2,title:'t',brief:'b'}),/Not possible while the task is offered/);
+    assert.deepEqual([s.as(a,'check').tasks.length,s.as(b,'check').tasks.length],[1,0],'each helper sees only its own part');
+    s.as(a,'accept',{task_id:one.id,revision:2}); s.as(a,'submit',{task_id:one.id,revision:3,summary:'done'}); s.as(lead,'review',{task_id:one.id,revision:4,decision:'approve',notes:'ok'});
+    s.as(lead,'assign',{task_id:two.id,revision:1,title:'Header',brief:'Only header.html'}); assert.equal(s.as(b,'check').tasks[0].title,'Header');
+    s.as(lead,'cancel',{task_id:two.id,revision:2});
+    for (const role of all) s.as(role,'check');
+  }
+  // With two agents "all" is the one other agent, and nothing needs planning.
+  const pair=store('duo'); pair.user('enable'); pair.user('start',{lead:'codex',worker:'all',brief:'b'}); assert.deepEqual(pair.user('list').tasks.map(t=>[t.state,t.worker]),[['offered','claude']]);
+  // A lead that stops without handing anything out is reminded once.
+  const {turnEnd}=require('../bridge-turn.cjs'), lazy=store('lazy'); lazy.user('enable',{agents:all}); lazy.user('start',{lead:'opencode',worker:'all',brief:'b'}); lazy.as('opencode','check');
+  const end=()=>JSON.stringify(turnEnd(lazy.dir,{role:'opencode',cwd:lazy.cwd,joined:true,transcript:'ses_1.jsonl',plugin:true},++time));
+  assert.match(end(),/no agent works on/); assert.doesNotMatch(end(),/no agent works on/);
+}
+
 function warnsOthers() {
   const dir=path.join(tmp,'shared','.agent-office'), one=store('one',dir), two=store('two',dir);
   one.user('connect');
@@ -231,8 +265,8 @@ async function plugin() {
 
 (async()=>{
   try {
-    carriedOver(); threeAgents(); warnsOthers(); protocol(); await plugin();
-    console.log('Passed carrying tasks over, three agents in every pair, connection files, wording and the OpenCode plugin with real child processes.');
+    carriedOver(); threeAgents(); leadsBoth(); warnsOthers(); protocol(); await plugin();
+    console.log('Passed carrying tasks over, three agents in every pair, one leading both others, connection files, wording and the OpenCode plugin with real child processes.');
   } catch (error) { console.error(error); process.exitCode=1; }
   finally { await wait(300); fs.rmSync(tmp,{recursive:true,force:true,maxRetries:20,retryDelay:300}); process.exit(); }
 })();

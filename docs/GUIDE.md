@@ -227,6 +227,7 @@ An automatic notice counts what is waiting. It never contains text from the othe
 
 | Status | Evidence |
 | --- | --- |
+| Planning | You gave a goal to two helpers. The lead has not handed out this part yet |
 | Not delivered yet | No client of that role has fetched it |
 | Delivered | A client fetched the text. Recorded automatically. It does not show that a model understood or agreed |
 | In progress | The worker called `accept_task` |
@@ -251,8 +252,11 @@ You can connect any two of Codex, Claude Code and OpenCode, or all three. Tick O
 - With three agents, every task and message names the one it is for. The third agent does not see it. If a name is missing, the sending agent is asked to choose.
 - The first time you add OpenCode anywhere, the task store changes to a new format. Your tasks are kept. An agent session that still runs an earlier Crewfloor version is then refused until you restart it. You cannot go back to that earlier version with the same store.
 - You cannot remove an agent that still has an open task.
+- When OpenCode has been used on the PC, **Setup** offers **Choose agents**, so you can pick it before the first connection. The list of who leads shows only the agents you picked.
 
-**Not there yet.** OpenCode sessions do not appear on the office floor, Crewfloor cannot start OpenCode by itself, and there are no approvals or messages from the dashboard for it. The connection follows the interface published for OpenCode 2.6.7 and was tested with a stand-in for it. Nobody has used it with the real program yet. OpenCode marks one of the functions it uses as experimental, so an update may change it.
+**One agent leads the other two.** With all three connected, the list also has choices such as "Claude Code leads, Codex and OpenCode work". Write the whole goal once. The lead gets it first, splits it with `assign_task` and gives each helper its own part. Until then the task shows **Planning** and the helpers see nothing. Each part is then accepted, submitted and reviewed like any other task. All agents work in the same folder, so the lead is told to give each one its own files or to hand out the parts one after another. Crewfloor does not enforce that. If the lead stops before it has handed out anything, it is reminded once. You can cancel a part at any time.
+
+**Not there yet.** OpenCode sessions do not appear on the office floor, Crewfloor cannot start OpenCode by itself, and there are no approvals or messages from the dashboard for it. The connection follows the interface published for OpenCode 2.6.7 and was tested with that real version on Windows: connecting, waking, handing over, reviewing, and leading both others. The model was a scripted stand-in on the same PC, and scripts played the other agents. A real model, OpenCode's own terminal window, Mac and Linux are not tested yet. OpenCode marks one of the functions it uses as experimental, so an update may change it.
 
 ### The connection as a plugin
 
