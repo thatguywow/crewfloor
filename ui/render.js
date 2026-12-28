@@ -94,6 +94,23 @@ function renderCtl() {
     : 'Messages arrive at its next tool step or turn end.';
 }
 
+// What holds an agent up, and where the user can settle it. Only for agents that need the user.
+function blockedHtml(a) {
+  if (a.job || agentStatus(a).group!==GROUP.needs) return '';
+  const steps=(a.log||[]).slice(-3), count=a.requests?.length||(a.ask?1:0);
+  const where=a.source==='codex'?'Codex':'Claude Code';
+  const act=count?`<button data-decide="${esc(a.id)}">${count>1?`Decide · ${count} requests`:'Decide'}</button>`
+    :`<p>${a.reason==='question'||a.reason==='approval'?`Answer it in ${where}.`:`Open it in ${where}, or send it a message.`}</p>`;
+  return `<div class="blocked">${steps.length?`<p>Last steps · ${steps.map(l=>`<span>${esc(l)}</span>`).join(' · ')}</p>`:''}${act}</div>`;
+}
+// Bring this agent's request to the front of the approval panel. The user still decides there.
+function showRequest(id) {
+  const at=waitingQueue().findIndex(a=>a.id===id);
+  if (at<0) return;
+  if (requestKey(waitingQueue()[at])!==approvalKey) { appIdx=at; approvalKey=''; renderApprovals(); }
+  $('#appAllow').focus();
+}
+
 const leadName=a=>{ const lead=agents.find(x=>!x.sub&&x.sessionKey&&a.parentId&&x.sessionKey.endsWith(a.parentId)); return lead?agentName(lead):'its lead'; };
 function renderAgents() {
   const list = filteredAgents();
@@ -119,6 +136,7 @@ function renderAgents() {
       ${a.task && a.task!==a.title ? `<div class="card-task">${esc(a.task)}</div>` : ''}
       ${shared?`<div class="err-note" title="Multiple active sessions requested edits to the same file in recent transcript data">Shared edit · ${esc(shared)}</div>`:''}
       ${a.lastError && a.errors > 0 ? `<div class="err-note">⚠ ${esc(a.lastError)}</div>` : ''}
+      ${blockedHtml(a)}
       <div class="card-meta">
         <span><span style="color:${projColor(a.project)}">■</span> ${esc(a.project || 'unknown')}</span>
         ${a.branch ? `<span>⎇ ${esc(a.branch)}</span>` : ''}
@@ -398,7 +416,7 @@ function pick(id) {
     return;
   }
   if (tab!=='agents') $('[data-tab="agents"]').click(); sel = sel == id ? null : id; $('#out').textContent = ''; $('#msg').value = ''; render(); }
-$('#list').onclick = e => { const el = e.target.closest('.card'); if (el) pick(el.dataset.id); };
+$('#list').onclick = e => { const go = e.target.closest('[data-decide]'); if (go) return showRequest(go.dataset.decide); const el = e.target.closest('.card'); if (el) pick(el.dataset.id); };
 $('#list').onkeydown = e => { if (e.key == 'Enter' && e.target.dataset.id) pick(e.target.dataset.id); };
 
 // Sound alerts

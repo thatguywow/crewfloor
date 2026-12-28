@@ -303,6 +303,16 @@ function checkDemoBoot() {
   assert.equal(evaluate('step({kind:"run"})+step({kind:"done"})'),1);
   assert(evaluate('fakeAgents().filter(a=>a.awaiting&&a.listening).length===1 && new Set(fakeAgents().map(a=>agentStatus(a).key)).size>=5'));
   assert(brief.includes('test.js') && !brief.includes('private command') && !brief.includes('src/'));
+  // An agent that needs the user says what it did last and where to decide. Everyone else stays compact.
+  const held=more=>evaluate('blockedHtml({id:"h<",source:"codex",kind:"wait",log:["one","two","<three>","four"],'+more+'})');
+  assert(/data-decide="h(&lt;|&#60;)">Decide</.test(held('reason:"approval",ask:"Bash: x"')) && /two.*(&lt;|&#60;)three.*four/.test(held('reason:"approval",ask:"x"')) && !/one/.test(held('reason:"approval",ask:"x"')));
+  assert(/Decide · 2 requests/.test(held('reason:"approval",requests:[{},{}]')));
+  assert(/Answer it in Codex/.test(held('reason:"question"')) && /send it a message/.test(held('reason:"stuck"')));
+  for (const more of ['kind:"run"','kind:"done",reason:"failed"','job:"j"','reason:"stuck",awaiting:true']) assert.equal(held(more),'',more);
+  evaluate('agents.length=0;for (const id of ["p","q"]) agents.push({id,source:"claude",kind:"wait",reason:"approval",log:[],files:[],requests:[{requestId:id+1,text:"ask "+id}]});approvalKey="p1";appIdx=0;showRequest("q")');
+  assert.deepEqual([evaluate('approvalKey'),get('#appCmd').textContent],['q1','ask q'],'the button opens the right request');
+  evaluate('showRequest("gone")');
+  assert.equal(evaluate('approvalKey'),'q1');
   // The Review tab always shows a number. It stands out only when something needs review.
   evaluate('agents.length=0;agents.push({id:"r",source:"codex",kind:"done",log:[],files:[],now:"Done"});renderReview()');
   assert.deepEqual([String(get('#tReview').textContent),get('#tReview').className],['1','tab-badge ready']);

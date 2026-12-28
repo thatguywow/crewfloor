@@ -209,6 +209,9 @@ input:focus,select:focus,textarea:focus{outline:1px solid var(--accent);border-c
 .ctx-fill{height:100%;border-radius:99px;transition:width .3s}
 .chips{display:flex;flex-wrap:wrap;gap:3px;margin-top:6px}
 .chip{font:10.5px/1.3 Consolas,"Cascadia Mono",monospace;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:1px 5px;color:var(--muted)}
+.blocked{margin-top:4px;font-size:11px;color:var(--muted)}
+.blocked p{overflow-wrap:anywhere}
+.blocked button{margin-top:5px;padding:3px 9px;font-size:11.5px}
 .steps{margin-top:7px;padding:6px 8px;background:var(--bg);border:1px solid var(--line);border-radius:6px;list-style:none}
 .steps li{font:11px/1.4 Consolas,"Cascadia Mono",monospace;padding:2px 0;border-bottom:1px dashed color-mix(in srgb,var(--line) 60%,transparent);color:var(--muted)}
 .steps li:last-child{border-bottom:0;color:var(--ink)}
