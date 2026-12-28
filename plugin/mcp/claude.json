@@ -1,0 +1,12 @@
+{
+  "crewfloor": {
+    "command": "node",
+    "args": [
+      "--no-warnings",
+      "${CLAUDE_PLUGIN_ROOT}/server/bridge-mcp.cjs",
+      "--role",
+      "claude",
+      "--plugin"
+    ]
+  }
+}

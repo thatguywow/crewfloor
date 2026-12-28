@@ -206,11 +206,13 @@ A working session with Crewfloor hooks gets one short notice when something new 
 | | When its turn ends | While it is idle |
 | --- | --- | --- |
 | Claude Code | Handles what is waiting, or stops | A small background process listens without using tokens and wakes the session when something arrives. A message from the dashboard wakes it too |
-| Codex | Handles what is waiting. During shared work it then goes back to listening | Nothing can wake it. Send it any message once |
+| Codex | Handles what is waiting, or stops | Crewfloor queues a short notice with Codex's own `codex queue` command (Codex 0.149 or later). An open chat picks it up within seconds, without using tokens before that |
 
-Both use your normal quota for the turns they take. Shared work means an open task, a task that changed in the last hour, or messages in both directions. A single note is not enough. Choose under **Projects → Bridge → Codex listens** whether Codex listens during shared work, whenever Claude Code is around, or never. While Codex listens it may not see what you type until the wait ends, so press **Stop** in Codex first. If you press Stop in either agent, it is not continued.
+Crewfloor relies on a wake-up only after it has seen one work on your PC. Until then, and with older Codex versions, Codex goes back to listening during shared work. A chat that is closed gets the notice when you open it again. After you press Stop or Esc in Codex, Crewfloor leaves that chat alone until you write in it. At most one unread notice waits per chat.
 
-An automatic notice counts what is waiting. It never contains text from the other agent and grants no permission. To stop endless exchanges, Crewfloor wakes Claude Code or continues an agent for new items at most 20 times an hour each, and sends Codex back to listening at most 12 times an hour. Only sessions you opened yourself take part. The background process ends when you close the session, after eight hours, or when you disconnect. If you connected a project with version 2.8 or earlier, choose **Update this project** there once.
+Both use your normal quota for the turns they take. Shared work means an open task, a task that changed in the last hour, or messages in both directions. A single note is not enough. Choose under **Projects → Bridge → Codex listens** whether Codex listens during shared work, whenever Claude Code is around, or never. With **Never** it is not woken either. While an older Codex listens it may not see what you type until the wait ends, so press **Stop** in Codex first. If you press Stop in either agent, it is not continued.
+
+An automatic notice counts what is waiting. It never contains text from the other agent and grants no permission. To stop endless exchanges, Crewfloor wakes or continues each agent for new items at most 20 times an hour, and sends Codex back to listening at most 12 times an hour. Only sessions you opened yourself take part. The background process ends when you close the session, after eight hours, or when you disconnect. If you connected a project with version 2.8 or earlier, choose **Update this project** there once.
 
 **What each status means**
 
@@ -230,7 +232,17 @@ If you choose to continue the latest session, a finished one is resumed. An open
 
 Unattended runs keep the normal launch permissions. If your provider would ask before using the bridge tools, an unattended run cannot answer and ends without progress. Whether to allow those tools in your provider settings is your decision.
 
-**Limits.** Tasks, reviews and waiting were used in both directions between the Claude Code and Codex desktop apps on one PC. Waking an idle Claude Code session, continuing Codex at the end of a turn, runs that Crewfloor starts by itself, sign-in and unattended tool permission were tested with stand-ins only. The role is a label, and any program running under your account could imitate it or edit the store. Text from the other agent is marked as unverified and grants no permission. Data is plain text in `~/.agent-office/bridge.sqlite`. Closed tasks are removed 30 days later, when the next task is created.
+**Limits.** Tasks, reviews and waiting were used in both directions between the Claude Code and Codex desktop apps on one PC. Waking an idle session of either agent, continuing Codex at the end of a turn, runs that Crewfloor starts by itself, sign-in and unattended tool permission were tested with stand-ins only. The role is a label, and any program running under your account could imitate it or edit the store. Text from the other agent is marked as unverified and grants no permission. Data is plain text in `~/.agent-office/bridge.sqlite`. Closed tasks are removed 30 days later, when the next task is created.
+
+### The connection as a plugin
+
+The connection also exists as a plugin that works without the Crewfloor app. It has the same tools, reads and wakes in the same way, and shares the same storage. It writes no files into your project. It needs Node.js 24. See [its own page](../plugin/README.md).
+
+You can use both. It stays silent in sessions that the Crewfloor hooks already report. In a project that Crewfloor connected, Claude Code shows only one set of the tools. Codex shows both, and either one works.
+
+### Local models
+
+The connection joins one Codex and one Claude Code session, whatever model runs behind them. Codex with a local model (`codex --oss`), or Claude Code pointed at a local server, should therefore work without extra setup. This is not tested yet. Other local agents, such as OpenCode, cannot take part yet. See the [roadmap](../ROADMAP.md).
 
 ## Shared project memory
 
@@ -316,7 +328,7 @@ Open **Setup** and choose **Check again**. A step marked **?** could not be conf
 - **Node.js was installed after Crewfloor started.** Crewfloor finds it by itself. Reopen Codex and Claude Code so that they can find it too. Setup also warns if an older Node.js comes first on your PATH, because the two apps would use that one.
 - **Codex or Claude Code was installed later.** Setup notices it after its first session. Choose **Set up hooks** if you want live activity, messages and approvals. Nothing is changed until you do.
 - **Hooks are set up but there is no signal since the settings last changed.** Restart the session. In Codex, review the hooks first. Tasks and messages between agents work without hooks.
-- **An agent does not react to shared work.** Look under **Projects → Bridge**. An idle Codex needs one message from you, because nothing can wake it. An idle Claude Code session listens only after it has finished one turn since you connected the project. Codex also needs the Crewfloor hooks to go on at the end of a turn.
+- **An agent does not react to shared work.** Look under **Projects → Bridge**. An idle Codex can be woken from version 0.149 while its chat is open in the app or terminal. If nothing happens within a minute, send it any message once. An idle Claude Code session listens only after it has finished one turn since you connected the project. Codex also needs the Crewfloor hooks to go on at the end of a turn.
 - **Connect refuses to change a file.** Someone edited the Crewfloor entry, or another server uses that name. Fix or remove that entry, then connect again.
 
 ### Set up the connection by hand
@@ -373,6 +385,8 @@ node --no-warnings tests/memory.test.cjs
 node --no-warnings tests/peer.test.cjs
 node --no-warnings tests/bridge.test.cjs
 node --no-warnings tests/bridge-turn.test.cjs
+node --no-warnings tests/bridge-wake.test.cjs
+node --no-warnings tests/plugin.test.cjs
 node tests/setup.test.cjs
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/claude-interop.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/memory.ps1
@@ -388,7 +402,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests/transport.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/smoke.ps1
 ```
 
-The JavaScript checks verify native sizing, worker state and deduplication, simulate traffic across all desks and exercise the diff, usage and shared-edit helpers. The Windows checks run the three helpers, verify a failing fixture followed by a clean recheck, and test low-effort arguments with a fake provider. They use temporary transcripts, settings, hook requests and a local Git repository. The test suite needs Git on PATH. The workflow in `.github/workflows/checks.yml` runs both on Windows.
+The JavaScript checks verify native sizing, worker state and deduplication, simulate traffic across all desks and exercise the diff, usage and shared-edit helpers. The Windows checks run the three helpers, verify a failing fixture followed by a clean recheck, and test low-effort arguments with a fake provider. They use temporary transcripts, settings, hook requests and a local Git repository. The test suite needs Git on PATH. The workflow in `.github/workflows/checks.yml` runs both on Windows, and the connection tests also on Linux and macOS.
+
+The `plugin` folder carries copies of the connection files, so it can work alone. After you change one of them, run `node build-plugin.cjs`. A test fails when a copy differs.
 
 See [the roadmap](../ROADMAP.md) for suggested follow-up work.
 

@@ -3,7 +3,7 @@
 // Waiting costs no model tokens. Claude Code moves a long call to the background and stops a silent one after 30 minutes.
 const waitFor={total:25*60000,poll:2000,beat:60000,emptyInRow:8};
 function startWait(context,id) {
-  const run=(op,q)=>agent(context.dir,context.cwd,context.role,op,q);
+  const cwd=context.cwd, run=(op,q)=>agent(context.dir,cwd,context.role,op,q); // The project of this call, even if another chat calls next.
   const answer=(value,isError=false)=>({jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(value)}],isError}});
   const no=message=>Promise.resolve(answer({ok:false,message},true));
   if (context.stopWait) return no('This session is already waiting.');
@@ -51,7 +51,8 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const readline=require('node:readline');
-const {agent,safe,limits,BridgeError}=require('./bridge.cjs');
+const {agent,safe,limits,nearestLinked,threadProject,BridgeError}=require('./bridge.cjs');
+const {present}=require('./bridge-connect.cjs');
 
 const versions=['2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
 const id={type:'string',description:'Task ID'};
@@ -101,6 +102,13 @@ function validate(schema,args) {
     if (rule.enum && !rule.enum.includes(value)) return `Choose ${rule.enum.join(' or ')} for ${key}.`;
   }
 }
+// A plugin server is not started for one project. Claude Code names the folder. For Codex, the hooks noted which chat belongs where.
+function locate(context,meta) {
+  const known=context.role==='codex' && threadProject(context.dir,meta?.threadId);
+  const cwd=known || context.home;
+  try { return nearestLinked(context.dir,cwd)?.cwd ?? cwd; } catch { return cwd; }
+}
+const unconnected=' This project is not connected yet, so the other tools refuse. If the user wants Codex and Claude Code to work together here, tell them to use the connect skill of this plugin. Never connect it unasked.';
 function handle(message,context) {
   const reply=result=>({jsonrpc:'2.0',id:message.id,result});
   const fail=(code,text)=>({jsonrpc:'2.0',id:message?.id??null,error:{code,message:text}});
@@ -109,15 +117,21 @@ function handle(message,context) {
     if (message.method==='notifications/cancelled') context.stopWait?.(message.params?.requestId);
     return; // Notifications never get a reply.
   }
+  if (context.plugin) {
+    context.cwd=locate(context,message.params?._meta);
+    // The project's own server offers the same tools. Two sets would only confuse the agent.
+    context.spare=present(context.cwd)[context.role];
+  }
   switch (message.method) {
     case 'initialize': {
       try { agent(context.dir,context.cwd,context.role,'hello'); } catch {} // A storage problem must not stop the client.
       const asked=message.params?.protocolVersion;
       return reply({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{}},
-        serverInfo:{name:'crewfloor',version:'1.0.0'},instructions:guidance});
+        serverInfo:{name:'crewfloor',version:'1.0.0'},
+        instructions:context.spare?'':guidance+(context.plugin && context.role==='claude' && !nearestLinked(context.dir,context.cwd)?unconnected:'')});
     }
     case 'ping': return reply({});
-    case 'tools/list': return reply({tools:Object.entries(tools).map(([name,t])=>({name,description:t.description,inputSchema:t.inputSchema,
+    case 'tools/list': return reply({tools:context.spare?[]:Object.entries(tools).map(([name,t])=>({name,description:t.description,inputSchema:t.inputSchema,
       annotations:{readOnlyHint:t.readOnly,destructiveHint:false,openWorldHint:false}}))});
     case 'tools/call': {
       const name=message.params?.name;
@@ -150,6 +164,8 @@ if (require.main===module) {
     process.exit(2);
   }
   const context={role,dir:path.join(os.homedir(),'.agent-office'),cwd:path.resolve(option('--project')||(role==='claude' && process.env.CLAUDE_PROJECT_DIR)||process.cwd())};
+  context.plugin=argv.includes('--plugin');
+  context.home=context.cwd;
   context.wake=()=>require('./bridge-wake.cjs').wakeSoon(context.dir,context.cwd);
   const send=message=>process.stdout.write(JSON.stringify(message)+'\n');
   const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity});

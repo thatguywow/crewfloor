@@ -1,0 +1,14 @@
+{
+  "name": "crewfloor",
+  "description": "Crewfloor plugins",
+  "owner": {
+    "name": "thatguywow"
+  },
+  "plugins": [
+    {
+      "name": "crewfloor-bridge",
+      "description": "Lets Codex and Claude Code share messages and tasks in one project, and wakes the one that is waiting.",
+      "source": "./plugin"
+    }
+  ]
+}

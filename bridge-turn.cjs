@@ -35,14 +35,14 @@ function interactive(role,transcript,env=process.env) {
   const head=readPart(transcript,'start',262144).split('\n')[0];
   return !/"source"\s*:\s*(?:"exec"|\{\s*"subagent")/.test(head);
 }
-const usedBridge=transcript=>/mcp__crewfloor__|"crewfloor"/.test(readPart(transcript,'end',4*1048576));
+const usedBridge=transcript=>/mcp__(?:plugin_[\w-]+_)?crewfloor__|"crewfloor"/.test(readPart(transcript,'end',4*1048576));
 
 // Remember which session this is, and whether waking it works. Codex names the transcript after the chat's ID.
-function noteThread(db,project,role,transcript,now) {
+function noteThread(db,project,{role,transcript,plugin},now) {
   const file=String(transcript||'').replaceAll('\\','/'), session=path.posix.basename(file,'.jsonl');
   const thread=role==='claude'?/^[\w.-]{1,200}$/.exec(session)?.[0]:/^rollout-.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(session)?.[1];
   if (!thread) return null;
-  const home=/^(.+)\/sessions\/\d+\/\d+\/\d+\/[^/]+$/.exec(file)?.[1]??'';
+  const home=plugin && role==='claude'?'plugin':/^(.+)\/sessions\/\d+\/\d+\/\d+\/[^/]+$/.exec(file)?.[1]??'';
   db.prepare('DELETE FROM threads WHERE at<?').run(now-30*24*hour);
   db.prepare('INSERT INTO threads(thread,role,project,session,home,at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET project=excluded.project,session=excluded.session,home=excluded.home,at=excluded.at').run(thread,role,project,session,home,now);
   return thread;
@@ -69,7 +69,7 @@ function untold(db,project,role,waiting) {
 function turnEnd(dir,q,now=Date.now()) {
   const {role,active}=q, cwd=q.project||q.cwd;
   const project=nearestLinked(dir,cwd);
-  const wakes=role==='claude' && project?.wake===true; // Its background hook covers everything but unfinished work.
+  const wakes=role==='claude' && (project?.wake===true || !!q.plugin); // Its background hook covers everything but unfinished work.
   if (!project || !interactive(role,q.transcript,q.env)) return {};
   const waiting=pending(dir,project.cwd,project.project,role,now,'items');
   const unread=pending(dir,project.cwd,project.project,other(role),now,'items').messages.length;
@@ -78,7 +78,7 @@ function turnEnd(dir,q,now=Date.now()) {
     if (!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project.project)?.enabled) return {};
     db.exec(autoTables);
     db.prepare('DELETE FROM nudges WHERE at<?').run(now-30*24*hour);
-    const session=noteThread(db,project.project,role,q.transcript,now);
+    const session=noteThread(db,project.project,q,now);
     // A notice came, the user typed nothing, and a turn ended. So the notice started it.
     if (role==='claude' && session) db.prepare('UPDATE threads SET woke=? WHERE thread=? AND nudged>woke').run(now,session);
     const id=project.project, peer=other(role), say=text=>({reason:`${automatic} ${text}`});
@@ -130,7 +130,7 @@ function promptStart(dir,q,now=Date.now()) {
   return transact(dir,false,db=>{
     if (!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project.project)?.enabled) return {};
     db.exec(autoTables);
-    const id=project.project, known=`session:${session}`, thread=noteThread(db,id,role,q.transcript,now);
+    const id=project.project, known=`session:${session}`, thread=noteThread(db,id,q,now);
     const fresh=Object.fromEntries(Object.entries(waiting).map(([kind,list])=>[kind,list.filter(item=>!nudged(db,id,role,'prompt:'+item))]));
     const first=!nudged(db,id,role,known), items=[...fresh.messages,...fresh.tasks];
     if (q.auto && thread) db.prepare('UPDATE threads SET woke=? WHERE thread=?').run(now,thread);
@@ -181,10 +181,12 @@ function handedOver(dir,me) {
   return transact(dir,false,db=>!!db && db.prepare('SELECT * FROM tasks WHERE project=?').all(me.project).some(t=>turn(t)===other(me.role)));
 }
 // Resolves with text to wake the session, or null when this listener is no longer needed.
-function listen(dir,input,{times=timing,alive=()=>true,signal}={}) {
+function listen(dir,input,{times=timing,alive=()=>true,signal,plugin=false}={}) {
   const role='claude', cwd=input.project||input.cwd, project=nearestLinked(dir,cwd);
   const session=path.basename(String(input.transcript_path||''),'.jsonl');
-  if (!project || !/^[\w.-]{1,200}$/.test(session)) return Promise.resolve(null);
+  // A project with its own listener does not need the one from the plugin.
+  const ours=p=>!!p && (plugin?!p.wake:true);
+  if (!ours(project) || !/^[\w.-]{1,200}$/.test(session)) return Promise.resolve(null);
   const base=path.join(dir,session), file=`${base}.standby`, started=Date.now();
   const me={id:randomUUID(),project:project.project,cwd:project.cwd,role,session,started};
   const save=extra=>{ const temp=`${file}.${process.pid}.tmp`; fs.writeFileSync(temp,JSON.stringify({...me,at:Date.now(),...extra})); fs.renameSync(temp,file); };
@@ -214,7 +216,8 @@ function listen(dir,input,{times=timing,alive=()=>true,signal}={}) {
         if (now-probed>=times.probe) { probed=now; if (!alive()) { end(null); return; } }
         if (now-beat>=times.beat) {
           beat=now;
-          if (!nearestLinked(dir,cwd)?.wake) { end(null); return; }
+          const still=nearestLinked(dir,cwd);
+          if (!ours(still) || (!plugin && !still.wake)) { end(null); return; }
           save();
         }
         const message=fs.existsSync(`${base}.msg`) && takeMessage(base,now);
@@ -235,12 +238,17 @@ function listen(dir,input,{times=timing,alive=()=>true,signal}={}) {
   });
 }
 
-// One provider hook event in, that provider's own answer out. Anything unexpected stays silent.
+// One provider hook event in, that provider's own answer out. Anything unexpected stays silent. The plugin uses this.
 function hook(dir,role,event,env=process.env,now=Date.now()) {
-  const name=event.hook_event_name;
-  if (!['codex','claude'].includes(role) || event.agent_id) return {};
-  const q={role,cwd:event.cwd,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,auto:String(event.prompt??'').startsWith(automatic),env};
-  if (name==='Stop') { const {reason}=turnEnd(dir,q,now); return reason?{decision:'block',reason}:{}; }
+  const name=event.hook_event_name, session=path.basename(String(event.transcript_path||'').replaceAll('\\','/'),'.jsonl');
+  if (!['codex','claude'].includes(role) || event.agent_id || !['Stop','UserPromptSubmit'].includes(name)) return {};
+  if (!/^[\w.-]{1,200}$/.test(session) || !nearestLinked(dir,(role==='claude' && env.CLAUDE_PROJECT_DIR) || event.cwd)) return {};
+  // The full app reports this session already, and says the same things.
+  if (fs.existsSync(path.join(dir,session+'.hooked'))) return {};
+  // Other parts read here whether the session is working or idle.
+  fs.writeFileSync(path.join(dir,session+'.event'),name);
+  const q={role,cwd:event.cwd,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,auto:String(event.prompt??'').startsWith(automatic),plugin:true,env};
+  if (name==='Stop') { const {reason}=turnEnd(dir,q,now); if (reason) fs.writeFileSync(path.join(dir,session+'.event'),'Stop:continue'); return reason?{decision:'block',reason}:{}; }
   if (name==='UserPromptSubmit') { const {context}=promptStart(dir,q,now); return context?{hookSpecificOutput:{hookEventName:name,additionalContext:context}}:{}; }
   return {};
 }
@@ -265,7 +273,7 @@ if (require.main===module) {
     // Windows does not end this process with its client. The closed output pipe shows that the client is gone.
     const gone=new AbortController();
     process.stdout.on('error',()=>gone.abort());
-    listen(dir,input,{signal:gone.signal,alive:()=>process.stdout.write(' ') || true}).then(text=>{
+    listen(dir,input,{plugin:process.argv[3]==='plugin',signal:gone.signal,alive:()=>process.stdout.write(' ') || true}).then(text=>{
       if (!text) quit();
       process.exitCode=2; // Claude Code reads standard error and wakes the session.
       process.stderr.write(text,()=>process.exit(2));

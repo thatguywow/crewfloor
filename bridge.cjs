@@ -7,7 +7,7 @@ const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 const {projectKey,within,privateFolder}=require('./memory.cjs');
 const {exchange}=require('./peer.cjs');
-const {connect,disconnect,written,configured,claudeEntry,codexBlock,wakeText,ConnectError}=require('./bridge-connect.cjs');
+const {connect,disconnect,written,configured,present,claudeEntry,codexBlock,wakeText,ConnectError}=require('./bridge-connect.cjs');
 
 const day=86400000;
 const roles=['codex','claude'];
@@ -169,6 +169,11 @@ function idleCodex(db,project,now) {
   // Anything but a finished turn counts as busy. After Esc, only the user continues the chat.
   try { return fs.readFileSync(path.join(db.dir,chat.session+'.event'),'utf8').trim()==='Stop'?chat:null; } catch { return null; }
 }
+// The project of a chat, for a server that is not told its folder.
+function threadProject(dir,thread) {
+  if (typeof thread!=='string') return null;
+  return transact(dir,false,db=>db?.prepare("SELECT 1 FROM sqlite_schema WHERE name='threads'").get()?db.prepare('SELECT p.cwd FROM threads t JOIN projects p ON p.project=t.project WHERE t.thread=? AND p.enabled=1').get(thread)?.cwd??null:null);
+}
 // Only evidence counts: the last notice that was sent had an effect.
 function wakeProven(db,role='codex') {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='threads'").get()) return false;
@@ -199,6 +204,9 @@ function options(db,project) {
   return {standby:standbyModes.includes(known)?known:'shared'};
 }
 // Hooks run in every project. This short list lets them leave unconnected ones at once, without opening the store.
+// A Claude Code session hears the other agent after its turn through a hook in the project, or through the plugin.
+const canListen=(db,project,now)=>!!linked(db.dir).find(p=>p.project===project)?.wake
+  || !!db.prepare("SELECT 1 FROM threads WHERE role='claude' AND project=? AND home='plugin' AND at>?").get(project,now-threadLasts);
 const linkedFile=dir=>path.join(dir,'linked.json');
 function linked(dir) {
   try { const list=JSON.parse(fs.readFileSync(linkedFile(dir),'utf8')).projects; return Array.isArray(list)?list:[]; } catch { return []; }
@@ -210,7 +218,7 @@ function nearestLinked(dir,cwd) {
 }
 function syncLinked(dir) {
   const rows=transact(dir,false,db=>db?db.prepare('SELECT project,cwd FROM projects WHERE enabled=1 ORDER BY project').all():[]);
-  const next=JSON.stringify({projects:rows.map(r=>({project:r.project,cwd:r.cwd,wake:configured(r.cwd).wake}))});
+  const next=JSON.stringify({projects:rows.map(r=>({project:r.project,cwd:r.cwd,wake:present(r.cwd).wake}))});
   let now=null;
   try { now=fs.readFileSync(linkedFile(dir),'utf8'); } catch {}
   if (now===next || (now===null && !rows.length)) return;
@@ -259,7 +267,7 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
   need(enabled,'The user has not turned on the agent bridge for this project. Ask them to choose Projects, Bridge, then Connect in Crewfloor.');
 
   if (op==='send') return exchange(dir,cwd,role,'post',q.body,now);
-  if (op==='waiting') return {waiting:pending(dir,cwd,project,role,now,false),...transact(dir,false,db=>({peer_listening:!!listeners(db,project,now)[other(role)],...(role==='codex'?options(db,project).standby!=='off':linked(dir).find(p=>p.project===project)?.wake) && wakeProven(db,role)?{wakes_you:true}:{}}))};
+  if (op==='waiting') return {waiting:pending(dir,cwd,project,role,now,false),...transact(dir,false,db=>({peer_listening:!!listeners(db,project,now)[other(role)],...wakeProven(db,role) && (role==='codex'?options(db,project).standby!=='off':canListen(db,project,now))?{wakes_you:true}:{}}))};
   if (op==='listen') {
     transact(dir,false,db=>{
       db.exec(listeningTable);
@@ -559,14 +567,15 @@ function setup(role,cwd,script) {
 
 module.exports={agent,office,setup,safe,limits,BridgeError,
   // Shared with bridge-turn.cjs. Not reachable through the agent tools.
-  pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,idleCodex,wakeProven,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
+  pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,idleCodex,wakeProven,threadProject,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
 if (require.main===module) {
   const [op,role]=process.argv.slice(2);
   try {
     if (op==='setup') process.stdout.write(setup(role,process.cwd())+'\n');
-    else if (['connect','disconnect'].includes(op)) {
+    // The plugin brings its own tools and hooks, so a project needs only this switch and no files.
+    else if (['connect','disconnect','on','off'].includes(op)) {
       need(!process.env.CREWFLOOR_RUN,'Only the user can change this connection.');
-      const result=office(path.join(require('node:os').homedir(),'.agent-office'),{op,cwd:process.cwd()});
+      const result=office(path.join(require('node:os').homedir(),'.agent-office'),{op:{on:'enable',off:'disable'}[op]??op,cwd:process.cwd()});
       console.log(JSON.stringify({ok:true,...result}));
     }
     else if (op==='--office') {
@@ -575,7 +584,7 @@ if (require.main===module) {
       const {dir,request}=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF+/,''));
       process.stdout.write(JSON.stringify({ok:true,...office(dir,request)}));
       if (request.op==='start') require('./bridge-wake.cjs').wakeSoon(dir,request.cwd);
-    } else need(false,'Run bridge.cjs connect, disconnect, setup codex or setup claude from the project folder.');
+    } else need(false,'Run bridge.cjs connect, disconnect, on, off, setup codex or setup claude from the project folder.');
   } catch (error) {
     if (op!=='--office') process.exitCode=1;
     process.stdout.write(JSON.stringify({ok:false,message:safe(error)}));

@@ -1,0 +1,12 @@
+{
+  "name": "crewfloor-bridge",
+  "version": "0.1.0",
+  "description": "Lets Codex and Claude Code share messages and tasks in one project, and wakes the one that is waiting.",
+  "author": {
+    "name": "thatguywow"
+  },
+  "repository": "https://github.com/thatguywow/crewfloor",
+  "license": "MIT",
+  "hooks": "./hooks/claude.json",
+  "mcpServers": "./mcp/claude.json"
+}

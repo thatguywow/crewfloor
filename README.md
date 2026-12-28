@@ -62,6 +62,8 @@ Or paste this into a coding assistant with terminal access on your PC:
 
 **What it changes.** It copies the app to `%LOCALAPPDATA%\AgentOffice`, adds a Start menu shortcut, and adds hooks to your Claude Code and Codex settings. Your other hooks are kept and a backup is saved. Codex asks you to review its hooks before they run. [See the details](docs/GUIDE.md#what-it-changes-on-install) or [how to uninstall](docs/GUIDE.md#uninstall).
 
+**Only want the two agents to talk to each other?** Use the [connection plugin](plugin/README.md). It works without the app.
+
 **Just looking?** Use the [live demo](https://thatguywow.github.io/crewfloor/), or [run it without installing](docs/GUIDE.md#explore-without-installing).
 
 ## Good to know

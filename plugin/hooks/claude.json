@@ -1,0 +1,32 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/server/bridge-turn.cjs\" hook claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/server/bridge-turn.cjs\" hook claude",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/server/bridge-turn.cjs\" listen plugin",
+            "asyncRewake": true,
+            "timeout": 29400
+          }
+        ]
+      }
+    ]
+  }
+}

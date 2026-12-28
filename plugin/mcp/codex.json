@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "crewfloor": {
+      "command": "node",
+      "args": [
+        "--no-warnings",
+        "./server/bridge-mcp.cjs",
+        "--role",
+        "codex",
+        "--plugin"
+      ],
+      "cwd": ".",
+      "tool_timeout_sec": 1800
+    }
+  }
+}

@@ -180,4 +180,11 @@ function configured(cwd) {
   };
 }
 
-module.exports={connect:(cwd,known)=>change(cwd,true,known),disconnect:(cwd,known)=>change(cwd,false,known),written,configured,claudeEntry,codexEntry,codexBlock,wakeText,ConnectError};
+// Whether this project has its own connection files, whichever copy of Crewfloor wrote them. The plugin then stays out of the way.
+function present(cwd) {
+  const text=name=>{ try { return read(cwd,name)??''; } catch { return ''; } };
+  const json=name=>{ try { return JSON.parse(text(name)); } catch { return {}; } };
+  return {claude:!!json(files.claude)?.mcpServers?.crewfloor,codex:/^\s*\[mcp_servers\.crewfloor\]/m.test(text(files.codex)),
+    wake:[json(files.wake)?.hooks?.Stop].flat().flatMap(g=>g?.hooks??[]).some(h=>h?.asyncRewake===true && /[\\/]bridge-turn\.cjs" listen$/.test(h.command))};
+}
+module.exports={present,connect:(cwd,known)=>change(cwd,true,known),disconnect:(cwd,known)=>change(cwd,false,known),written,configured,claudeEntry,codexEntry,codexBlock,wakeText,ConnectError};

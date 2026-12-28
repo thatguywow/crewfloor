@@ -167,7 +167,10 @@ function events(role) {
   const start=send('UserPromptSubmit').hookSpecificOutput;
   assert(start.hookEventName==='UserPromptSubmit' && /connected to.*1 message/.test(start.additionalContext));
   const end=send('Stop');
-  assert(end.decision==='block' && /1 message/.test(end.reason));
+  // Claude Code is woken by the background listener of the plugin instead.
+  if (role==='claude') assert.deepEqual(end,{}); else assert(end.decision==='block' && /1 message/.test(end.reason));
+  fs.writeFileSync(path.join(s.dir,'chat.hooked'),''); s.as(other(role),'send',{body:'y'});
+  assert.deepEqual([send('UserPromptSubmit'),send('Stop')],[{},{}],'the full app already reports this session');
   assert.deepEqual(send('Stop',{stop_hook_active:true}),{});
 }
 // Claude Code may end its turn only after a notice really started one here.
