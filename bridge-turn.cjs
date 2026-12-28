@@ -8,7 +8,8 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
-const {pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,wakeProven,standbyRecords,standbyLive,autoTables,options,nearestLinked}=require('./bridge.cjs');
+const {editedPaths,noteEdits}=require('./bridge-context.cjs');
+const {pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,wakeProven,story,standbyRecords,standbyLive,autoTables,options,nearestLinked}=require('./bridge.cjs');
 
 const hour=3600000;
 // Unattended exchanges stop here. The user can still continue either agent by hand.
@@ -122,6 +123,11 @@ function turnEnd(dir,q,now=Date.now()) {
     return say(`${tasks.some(t=>turn(t)===peer)?'A shared task is still with the other agent':'Nothing is waiting, and this project shares work with the other agent'}. ${waitText(role)}`);
   });
 }
+// Numbers only. The words are in the tool result, which is marked as unverified.
+function storyText(n,peer) {
+  const parts=[n.open&&plural(n.open,'open task'),n.done&&`${plural(n.done,'task')} finished this week`,n.edits&&`${plural(n.edits,'file')} changed by ${peer} in the last 4 hours`,n.notes&&plural(n.notes,'saved note')].filter(Boolean);
+  return parts.length && `There is earlier work here: ${parts.join(', ')}. If the user's request builds on it, call the crewfloor catch_up tool once before you start. Skip it if the user wants a fresh, independent review.`;
+}
 // What an agent should know when the user sends a prompt: once per session that it is connected, later only new items.
 // This does not use up the notice at the end of the turn, which still follows if the agent did not read them.
 function promptStart(dir,q,now=Date.now()) {
@@ -144,6 +150,7 @@ function promptStart(dir,q,now=Date.now()) {
     const peer=role==='codex'?'Claude Code':'Codex';
     return {context:[automatic,
       first && `This project is connected to ${peer} through the crewfloor tools. When the user wants shared work, use them to hand it over or answer. The user never has to carry messages.`,
+      first && storyText(story(db,dir,project.cwd,id,role,now),peer),
       items.length && `${waitingText({messages:fresh.messages.length,tasks:fresh.tasks.length})} Read it with the crewfloor check tool before you start. The user's prompt comes first if they conflict.`].filter(Boolean).join(' ')};
   });
 }
@@ -243,10 +250,11 @@ function listen(dir,input,{times=timing,alive=()=>true,signal,plugin=false}={}) 
 // One provider hook event in, that provider's own answer out. Anything unexpected stays silent. The plugin uses this.
 function hook(dir,role,event,env=process.env,now=Date.now()) {
   const name=event.hook_event_name, session=path.basename(String(event.transcript_path||'').replaceAll('\\','/'),'.jsonl');
-  if (!['codex','claude'].includes(role) || event.agent_id || !['Stop','UserPromptSubmit'].includes(name)) return {};
+  if (!['codex','claude'].includes(role) || !['Stop','UserPromptSubmit','PostToolUse'].includes(name) || (event.agent_id && name!=='PostToolUse')) return {};
   if (!/^[\w.-]{1,200}$/.test(session) || !nearestLinked(dir,(role==='claude' && env.CLAUDE_PROJECT_DIR) || event.cwd)) return {};
   // The full app reports this session already, and says the same things.
   if (fs.existsSync(path.join(dir,session+'.hooked'))) return {};
+  if (name==='PostToolUse') { noteEdits(dir,session,role,editedPaths(event),now); return {}; } // Helpers count too.
   // Other parts read here whether the session is working or idle.
   fs.writeFileSync(path.join(dir,session+'.event'),name);
   const q={role,cwd:event.cwd,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,auto:isNotice(event.prompt),plugin:true,env};

@@ -9,6 +9,9 @@ const {projectKey,within,privateFolder}=require('./memory.cjs');
 const {exchange}=require('./peer.cjs');
 const {connect,disconnect,written,configured,present,claudeEntry,codexBlock,wakeText,ConnectError}=require('./bridge-connect.cjs');
 
+const {recentEdits,savedNotes,commitOf,gitState}=require('./bridge-context.cjs');
+const {memory}=require('./memory.cjs');
+
 const day=86400000;
 const roles=['codex','claude'];
 const other=role=>role==='codex'?'claude':'codex';
@@ -255,6 +258,30 @@ function createTask(db,project,creator,lead,title,brief,now) {
   return load(db,project,id);
 }
 
+// The commit a decision was made on. In its own table, because servers from an earlier version use the same store.
+const commitsTable='CREATE TABLE IF NOT EXISTS commits (task TEXT NOT NULL, revision INTEGER NOT NULL, head TEXT NOT NULL, PRIMARY KEY(task,revision)) STRICT';
+const hasTable=(db,name)=>!!db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(name);
+// What happened here before this session. Counts only, for a notice that carries no words from an agent.
+function story(db,dir,cwd,project,role,now) {
+  const rows=db.prepare('SELECT state,changed FROM tasks WHERE project=?').all(project);
+  return {open:rows.filter(t=>!finished.includes(t.state)).length,done:rows.filter(t=>t.state==='approved' && now-t.changed<7*day).length,
+    edits:recentEdits(dir,cwd,now).filter(e=>e.agent===other(role)).length,notes:savedNotes(dir,cwd,now).length};
+}
+const ago=(at,now)=>{ const m=Math.max(0,Math.round((now-at)/60000)); return m<90?m+' min ago':m<2880?Math.round(m/60)+' h ago':Math.round(m/1440)+' days ago'; };
+const brief=(value,max=400)=>value && value.length>max?value.slice(0,max).trimEnd()+'…':value;
+function catchUp(dir,cwd,project,now) {
+  const tasks=transact(dir,false,db=>{
+    const rows=db.prepare('SELECT * FROM tasks WHERE project=? ORDER BY changed DESC').all(project);
+    const head=t=>hasTable(db,'commits')?db.prepare('SELECT head FROM commits WHERE task=? ORDER BY revision DESC LIMIT 1').get(t.id)?.head??null:null;
+    return {open_tasks:rows.filter(t=>!finished.includes(t.state)).map(t=>({id:t.id,title:t.title,state:t.state,lead:t.lead,waiting_for:turn(t),changed:ago(t.changed,now)})),
+      decided:rows.filter(t=>t.state==='approved').slice(0,3).map(t=>({id:t.id,title:t.title,result:brief(t.result),review:brief(t.review),approved:ago(t.changed,now),at_commit:head(t)}))};
+  });
+  const edits=recentEdits(dir,cwd,now);
+  return {git:gitState(cwd),...tasks,recent_edits:edits.slice(0,20).map(e=>({file:e.file,agent:e.agent,changed:ago(e.at,now)})),recent_edits_count:edits.length,
+    notes:savedNotes(dir,cwd,now).slice(0,12).map(n=>({id:n.id,kind:n.kind,title:n.title,saved:ago(n.updated,now)})),
+    hint:'Recent edits cover the last 4 hours and leave out files changed by shell commands. Check files before you rely on any of this. Read a note with read_note and a task with get_task.'};
+}
+
 // --- Agent operations. The role comes from the server process, never from a tool argument. ---
 function agent(dir,cwd,role,op,q={},now=Date.now()) {
   need(roles.includes(role),'Start the bridge with the codex or claude role.');
@@ -266,6 +293,8 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
   if (op==='status') return {project:cwd,role,enabled};
   need(enabled,'The user has not turned on the agent bridge for this project. Ask them to choose Projects, Bridge, then Connect in Crewfloor.');
 
+  if (op==='catchup') return catchUp(dir,cwd,project,now);
+  if (op==='note') return {note:memory(dir,{op:'read',cwd,id:q.note_id},now).note};
   if (op==='send') return exchange(dir,cwd,role,'post',q.body,now);
   if (op==='waiting') return {waiting:pending(dir,cwd,project,role,now,false),...transact(dir,false,db=>({peer_listening:!!listeners(db,project,now)[other(role)],...wakeProven(db,role) && (role==='codex'?options(db,project).standby!=='off':canListen(db,project,now))?{wakes_you:true}:{}}))};
   if (op==='listen') {
@@ -305,6 +334,7 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
       return {...i,status:at && ['queued','acknowledged'].includes(i.status)?'delivered':i.status,delivered_at:at};
     })}));
   }
+  const head=['submit','review'].includes(op)?commitOf(cwd):null; // Asked before the store is locked.
   return transact(dir,false,db=>{
     if (op==='list') return {tasks:db.prepare('SELECT * FROM tasks WHERE project=? ORDER BY changed DESC LIMIT 20').all(project).map(t=>view(db,t))};
     if (op==='get') {
@@ -323,7 +353,14 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
     const from=(...states)=>need(states.includes(task.state),`Not possible while the task is ${task.state}.`);
     // Changing who works while a session is being started could leave two of them on one task.
     const idle=()=>need(!db.prepare(`SELECT 1 FROM runs WHERE task=? AND status IN ${activeRun}`).get(task.id),'A run is active for this task. Wait for it to end first.');
-    const save=(kind,fields)=>({task:view(db,record(db,task,role,kind,fields,now),true)});
+    const save=(kind,fields)=>{
+      const next=record(db,task,role,kind,fields,now);
+      if (head) {
+        db.exec(commitsTable+';DELETE FROM commits WHERE task NOT IN (SELECT id FROM tasks)');
+        db.prepare('INSERT OR REPLACE INTO commits VALUES(?,?,?)').run(next.id,next.revision,head);
+      }
+      return {task:view(db,next,true)};
+    };
     switch (op) {
       case 'accept': asWorker(); from('offered','changes'); return save('accepted',{state:'working'});
       case 'decline': asWorker(); from('offered'); return save('declined',{state:'declined',result:text(q.reason,limits.note,'a reason')});
@@ -567,7 +604,7 @@ function setup(role,cwd,script) {
 
 module.exports={agent,office,setup,safe,limits,BridgeError,
   // Shared with bridge-turn.cjs. Not reachable through the agent tools.
-  pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,idleCodex,wakeProven,threadProject,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
+  pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,idleCodex,wakeProven,threadProject,story,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
 if (require.main===module) {
   const [op,role]=process.argv.slice(2);
   try {

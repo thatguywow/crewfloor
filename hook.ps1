@@ -19,6 +19,37 @@ $isCodex = ([IO.Path]::GetFileName($j.transcript_path) -like 'rollout-*')
 # Claude children may reuse the lead transcript. Only their request-specific
 # approval files can be shared. Do not impersonate lead activity or use its pass.
 $childEvent = !$isCodex -and ![string]::IsNullOrWhiteSpace([string]$j.agent_id)
+
+# The folder of this session, if the user connected its project. A short list keeps this quick in every other project.
+function Get-LinkedFolder {
+  $where=if (!$isCodex -and $env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { "$($j.cwd)" }
+  $list=Join-Path $dir 'linked.json'
+  if ($Probe -or !$where -or ![IO.File]::Exists($list)) { return }
+  $key=$where.Replace('/','\').TrimEnd('\')+'\'
+  try { $projects=([IO.File]::ReadAllText($list) | ConvertFrom-Json -ErrorAction Stop).projects } catch { return }
+  if (@($projects | Where-Object { $_.project -and $key.StartsWith("$($_.project)\",[StringComparison]::OrdinalIgnoreCase) }).Count) { return $where }
+}
+
+# In a connected project, note which files were changed, so the other agent can see it. Paths only. Same format as bridge-context.cjs.
+function Save-EditedFiles {
+  $x=$j.tool_input
+  $files=if ($j.tool_name -cin 'Edit','Write','MultiEdit','NotebookEdit') { $x.file_path; $x.notebook_path }
+    elseif ($j.tool_name -ceq 'apply_patch') {
+      [regex]::Matches((@($x.command)+@($x.patch)+@($x.input) -join "`n"),'(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\r?$') | ForEach-Object { $_.Groups[1].Value.Trim() }
+    }
+  $files=@($files | Where-Object { $_ -is [string] -and $_ } | Select-Object -Unique -First 50)
+  if (!$files.Count -or !(Get-LinkedFolder)) { return }
+  $at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $role=if ($isCodex) { 'codex' } else { 'claude' }
+  $lines=foreach ($file in $files) {
+    try { ConvertTo-Json @{at=$at;role=$role;file=[IO.Path]::GetFullPath([IO.Path]::Combine("$($j.cwd)",$file))} -Compress } catch {}
+  }
+  if (!$lines) { return }
+  $text=(@($lines) -join "`n")+"`n"
+  if ((New-Object IO.FileInfo "$k.edits").Length -gt 262144) { [IO.File]::WriteAllText("$k.edits",$text,$utf8NoBom) }
+  else { [IO.File]::AppendAllText("$k.edits",$text,$utf8NoBom) }
+}
+if ($e -eq 'PostToolUse') { try { Save-EditedFiles } catch {} } # Work by helpers counts too.
 if ($childEvent -and $e -notin 'PermissionRequest','PreToolUse') { exit 0 }
 
 # Status correlation only. Approval answers always use the distinct random request ID.
@@ -124,16 +155,11 @@ function Test-AutoRule($toolName, $x) {
 
 # In a connected project, a prompt or the end of a turn can lead straight to the other agent's work. See bridge-turn.cjs.
 function Get-BridgeNotice($step) {
-  if ($Probe -or $env:CREWFLOOR_RUN -or $j.agent_id) { return }
-  $where=if (!$isCodex -and $env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { "$($j.cwd)" }
-  $list=Join-Path $dir 'linked.json'
-  if (!$where -or ![IO.File]::Exists($list)) { return }
-  $key=$where.Replace('/','\').TrimEnd('\')+'\'
-  try { $projects=([IO.File]::ReadAllText($list) | ConvertFrom-Json -ErrorAction Stop).projects } catch { return }
-  $known=@($projects | Where-Object { $_.project -and $key.StartsWith("$($_.project)\",[StringComparison]::OrdinalIgnoreCase) })
+  if ($env:CREWFLOOR_RUN -or $j.agent_id) { return }
+  $where=Get-LinkedFolder
   $script=Join-Path $PSScriptRoot 'bridge-turn.cjs'
   $node=(Get-Command node -CommandType Application | Select-Object -First 1).Source
-  if (!$known.Count -or !$node -or ![IO.File]::Exists($script)) { return }
+  if (!$where -or !$node -or ![IO.File]::Exists($script)) { return }
   $proc=New-Object Diagnostics.Process
   try {
     $start=$proc.StartInfo

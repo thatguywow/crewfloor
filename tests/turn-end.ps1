@@ -14,9 +14,9 @@ $saved=@{}
 foreach ($name in 'CREWFLOOR_RUN','CLAUDE_PROJECT_DIR','CLAUDE_CODE_ENTRYPOINT','USERPROFILE') { $saved[$name]=[Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name,$null) }
 $env:USERPROFILE=$box
 function Check($ok,$what) { if (!$ok) { throw "FAIL $what" }; Write-Host "PASS $what" }
-function Invoke-TestHook($eventName,$child='',$prompt='hello') {
-  $payload=@{transcript_path="$box\$name.jsonl";hook_event_name=$eventName;agent_id=$child;tool_name='Bash';cwd=$cwd;prompt=$prompt}
-  $payload | ConvertTo-Json -Compress | & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$box\hook.ps1" | ConvertFrom-Json
+function Invoke-TestHook($eventName,$child='',$prompt='hello',$tool='Bash',$toolInput=@{command='git status'}) {
+  $payload=@{transcript_path="$box\$name.jsonl";hook_event_name=$eventName;agent_id=$child;tool_name=$tool;tool_input=$toolInput;cwd=$cwd;prompt=$prompt}
+  $payload | ConvertTo-Json -Depth 5 -Compress | & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$box\hook.ps1" | ConvertFrom-Json
   if ($LASTEXITCODE) { throw 'Hook process failed' }
 }
 function Send-Office($op) { & $node --no-warnings "$box\send.cjs" $state $asUser $op; if ($LASTEXITCODE) { throw 'Bridge failed' } }
@@ -34,7 +34,7 @@ if (op==='codex' || op==='claude') agent(dir,cwd,op,'send',{body:'SECRET'}); els
   $cwd=$asUser
   Write-Host '== The end of a turn in a connected project'
   # The hook runs bridge-turn.cjs from its own folder, as an installed copy does.
-  Copy-Item "$root\bridge.cjs","$root\bridge-connect.cjs","$root\bridge-turn.cjs","$root\peer.cjs","$root\memory.cjs","$root\bridge-mcp.cjs" $box
+  Copy-Item "$root\bridge.cjs","$root\bridge-connect.cjs","$root\bridge-context.cjs","$root\bridge-turn.cjs","$root\peer.cjs","$root\memory.cjs","$root\bridge-mcp.cjs" $box
   foreach ($own in $Only) {
     $name=if ($own -eq 'claude') { 'claude-ending' } else { 'rollout-ending' }
     $peer=if ($own -eq 'claude') { 'codex' } else { 'claude' }
@@ -61,11 +61,23 @@ if (op==='codex' || op==='claude') agent(dir,cwd,op,'send',{body:'SECRET'}); els
       Check (!(Invoke-TestHook 'Stop').decision) 'A Codex helper session ends normally'
       [IO.File]::WriteAllText("$box\$name.jsonl",'{"payload":{"source":"vscode"}}',$plain)
     }
+    # The other agent can see which files were changed, also by a helper. Never what is in them.
+    $changed=if ($own -eq 'claude') { @('Edit',@{file_path="$asUser\src\$([char]233) one.js";new_string='SECRET'}) } else { @('apply_patch',@{command="*** Begin Patch`n*** Update File: src/$([char]233) one.js`n+SECRET`n*** Add File: two.js`n+SECRET`n*** End Patch"}) }
+    foreach ($child in '','helper') { $null=Invoke-TestHook 'PostToolUse' $child 'hello' $changed[0] $changed[1] }
+    $null=Invoke-TestHook 'PostToolUse' '' 'hello' 'Bash' @{command='*** Update File: no.js'}
+    $lines=[IO.File]::ReadAllLines("$key.edits")
+    $files=@($lines | ForEach-Object { $_ | ConvertFrom-Json } | ForEach-Object { if ($_.role -ne $own) { throw 'Wrong role' }; $_.file } | Select-Object -Unique)
+    $want=if ($own -eq 'claude') { @("$asUser\src\$([char]233) one.js") } else { @("$asUser\src\$([char]233) one.js","$asUser\two.js") }
+    Check ($lines.Count -eq 2*$want.Count -and ($files -join '|') -ceq ($want -join '|') -and "$lines" -notmatch 'SECRET') "$name notes the paths of changed files"
+    Check ((& $node --no-warnings -e "console.log(require('./bridge-context.cjs').recentEdits(process.argv[1],process.argv[2]).length)" $state $asUser) -eq $want.Count) "$name changes are readable for the other agent"
+    [IO.File]::Delete("$key.edits")
     $env:CREWFLOOR_RUN='1'
     Check (!(Invoke-TestHook 'Stop').decision) "$name approved run ends normally"
     $env:CREWFLOOR_RUN=$null
     $cwd=$unconnected
     Check (!(Invoke-TestHook 'Stop').decision) "$name in another project hears nothing"
+    $null=Invoke-TestHook 'PostToolUse' '' 'hello' $changed[0] $changed[1]
+    Check (![IO.File]::Exists("$key.edits")) "$name notes no files in another project"
     $cwd="$asUser\src"
     [IO.File]::WriteAllText("$key.msg",'First me.',$plain)
     Check ((Invoke-TestHook 'Stop').reason -ceq 'First me.') "$name puts the user first"

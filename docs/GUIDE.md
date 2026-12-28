@@ -201,6 +201,15 @@ A working session with Crewfloor hooks gets one short notice when something new 
 
 **Reading by itself.** With the first prompt of a session in a connected project, the agent learns that it is connected. With later prompts it hears only what is new, once. This also needs the Crewfloor hooks. A project that is not connected gets nothing.
 
+**Knowing what happened before.** A new session does not start blind. With its first prompt, the agent hears in numbers what earlier work there is, such as open tasks, files the other agent changed in the last four hours and notes you saved. If your request builds on that, it calls `catch_up` and gets the details:
+
+- open tasks and who has to act
+- the last three approved tasks, with result, review and the commit they were approved on
+- files each agent changed recently, and uncommitted changes in Git
+- the titles of your saved notes, which it can open one at a time with `read_note`
+
+An agent can read your notes but never save, change or delete one. If you ask for a fresh, independent review, it is told to skip all of this. To show changed files, the Crewfloor hook notes their paths in connected projects, never their content. Files changed by a shell command are not noted, but show as uncommitted changes. These records are removed after three days.
+
 **Listening by itself.** You do not have to tell an agent to listen. The two apps allow different things, so it works differently in each:
 
 | | When its turn ends | While it is idle |
@@ -384,6 +393,7 @@ node tests/desktop.test.cjs
 node --no-warnings tests/memory.test.cjs
 node --no-warnings tests/peer.test.cjs
 node --no-warnings tests/bridge.test.cjs
+node --no-warnings tests/bridge-context.test.cjs
 node --no-warnings tests/bridge-turn.test.cjs
 node --no-warnings tests/bridge-wake.test.cjs
 node --no-warnings tests/plugin.test.cjs

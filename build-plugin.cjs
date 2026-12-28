@@ -3,7 +3,7 @@
 // With --check it changes nothing and reports copies that differ.
 const fs=require('node:fs');
 const path=require('node:path');
-const files=['memory.cjs','peer.cjs','bridge.cjs','bridge-connect.cjs','bridge-turn.cjs','bridge-wake.cjs','bridge-mcp.cjs'];
+const files=['memory.cjs','peer.cjs','bridge.cjs','bridge-connect.cjs','bridge-context.cjs','bridge-turn.cjs','bridge-wake.cjs','bridge-mcp.cjs'];
 const target=path.join(__dirname,'plugin','server');
 const read=file=>{ try { return fs.readFileSync(file,'utf8').replaceAll('\r\n','\n'); } catch { return null; } };
 const stale=files.filter(name=>read(path.join(__dirname,name))!==read(path.join(target,name)));
