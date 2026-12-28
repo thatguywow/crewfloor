@@ -837,7 +837,7 @@ $('#hGo').onclick = async () => {
 $('#bGo').onclick = async () => {
   const cwd = $('#audience').value, text = $('#bMsg').value.trim();
   if (!text) return;
-  const recipients = agents.filter(a=>!a.sub && a.hooked && (a.listening||!['done','quiet'].includes(a.kind)) && (!cwd || projectKey(a)===projectKey({cwd}))).map(a=>a.id);
+  const recipients = agents.filter(a=>!a.sub && a.hooked && (a.listening&&(!a.background||a.awaiting)||!['done','quiet'].includes(a.kind)) && (!cwd || projectKey(a)===projectKey({cwd}))).map(a=>a.id);
   const count=recipients.length;
   if (!count) { $('#bOut').textContent = 'No active hooked leads in this audience.'; return; }
   if (!demo && !confirm(`Send to ${count} active lead(s) in ${cwd||'all projects'}?`)) return;

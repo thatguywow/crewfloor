@@ -2,10 +2,6 @@
 // It reports evidence only. Unknown stays unknown, and checking changes nothing.
 // One provider is enough. Connecting two is a separate choice, so it only counts after the user made it.
 const setupProviders=['codex','claude'];
-const listenPrompt='Check Crewfloor and stay available for the other agent.';
-// A busy agent does not listen. The bridge itself allows five minutes after its last contact before it starts another run.
-// Starting a client also counts as contact, so this never shows that the agent is working.
-const setupRecent=5*60000;
 const setupNames=list=>list.map(providerName).join(' and ');
 // The user chose to connect if sharing is on or the project files hold the entry that this PC writes. Any other entry may
 // come from a teammate. It counts only while the connection cannot be read, and only if there are two agents to connect.
@@ -14,7 +10,7 @@ const setupChosen=s=>{ const b=s.project?.bridge; return !!(b?b.enabled||b.confi
 // Pure, so the order and wording can be tested without a browser.
 // Required steps come first, in the order a user meets them. Optional ones never block readiness.
 // "text" is what is known. "next" is what to do about it.
-function setupSteps(s,now=Date.now()) {
+function setupSteps(s) {
   const steps=[], add=(part,state,text,more={})=>steps.push({part,state,text,...more});
   const optional=true, again={action:'again',label:'Check again'};
   const n=s.node, b=s.project?.bridge, chosen=setupChosen(s);
@@ -40,7 +36,7 @@ function setupSteps(s,now=Date.now()) {
     // The two apps start the bridge with the node on their own PATH. The saved PATH only predicts their next start,
     // so two agents that are listening now outrank it. They also outrank the check of the project files.
     const working=b?.enabled && setupProviders.every(p=>b.listening[p]);
-    if (n.state==='ready' && n.clients==='unknown') add('bridge','unknown','The Node.js that Codex and Claude Code will use could not be checked',{optional:!!working,...again});
+    if (n.state==='ready' && n.clients==='unknown') add('bridge','unknown','The Node.js that Codex and Claude Code will use could not be checked',{optional:!!(b?.enabled && setupProviders.every(p=>b.listening[p]||b.seen[p])),...again});
     else if (n.state==='ready' && n.clients!=='ready') {
       const [why,fix]=n.clients==='old'?['An older Node.js comes first on your PATH, and Codex and Claude Code will probably use it','Update or remove the older Node.js, then reopen Codex and Claude Code']
         :['Node.js was not found on your PATH, so Codex and Claude Code may not find it','Reinstall Node.js with the PATH option, then reopen Codex and Claude Code'];
@@ -54,18 +50,16 @@ function setupSteps(s,now=Date.now()) {
     } else {
       if (gone.length) add('bridge','info','The project files differ from what Connect writes. That is fine while both agents are listening',{optional});
       else add('bridge','done','Both agents are set up in this project');
+      // Starting a client is contact with the bridge. It proves that the connection works, not that the agent is open now.
       for (const p of setupProviders) {
         const name=providerName(p), seen=b.seen[p];
         if (b.listening[p]) add('bridge','done',`${name} is listening`);
-        // A working agent, one that just started and one that just closed all look the same here. Only the user can tell.
-        else if (seen && Math.abs(now-seen)<setupRecent) add('bridge','busy',`${name} is not listening right now`,{copy:true,title:'Check the agent',
-          next:`${name} used the connection in the last few minutes. If it is still working, wait. If it has just started or is idle, send it the message below`});
-        else if (seen) add('bridge','todo',`${name} is not listening. It last used the connection ${setupTime(seen)}`,{next:`Send ${name} the message below`,copy:true});
-        else if (!s[p].ran) add('bridge','todo',`${name} has not run on this PC`,{next:`Open ${name}, sign in and start a session in this project. Then send it the message below`,copy:true});
-        else add('bridge','todo',`${name} has not used the connection yet`,{copy:true,
-          next:p==='codex'?'Restart Codex in this project and trust the project if it asks. Then send it the message below'
-            :'Restart Claude Code in this project and allow the crewfloor server if it asks. Then send it the message below'});
+        else if (seen) add('bridge','done',`${name} has used the connection. Last ${setupTime(seen)}`);
+        else if (!s[p].ran) add('bridge','todo',`${name} has not run on this PC`,{next:`Open ${name}, sign in and start a session in this project`});
+        else add('bridge','todo',`${name} has not used the connection yet`,
+          {next:p==='codex'?'Restart Codex in this project and trust the project if it asks':'Restart Claude Code in this project and allow the crewfloor server if it asks'});
       }
+      if (!gone.length && !b.configured.wake) add('bridge','info','Claude Code cannot hear the other agent after its turn ends, because this project was connected before that was possible',{optional,action:'connect',label:'Update this project'});
     }
   } else {
     // Some project is connected, so its state is not known until the user picks it.
@@ -100,9 +94,9 @@ function setupState(steps) {
   return {ready:required.length>0 && !next,next};
 }
 
-const setupMarks={done:['✓','Done'],todo:['○','To do'],busy:['…','Used recently'],unknown:['?','Not confirmed'],info:['·','Note']};
-function setupHtml(s,now=Date.now()) {
-  const steps=setupSteps(s,now), {ready,next}=setupState(steps), chosen=setupChosen(s), ran=setupProviders.filter(p=>s[p].ran);
+const setupMarks={done:['✓','Done'],todo:['○','To do'],unknown:['?','Not confirmed'],info:['·','Note']};
+function setupHtml(s) {
+  const steps=setupSteps(s), {ready,next}=setupState(steps), chosen=setupChosen(s), ran=setupProviders.filter(p=>s[p].ran);
   const end=t=>t.replace(/\.$/,'')+'.';
   // Say what Connect writes before the button.
   const line=t=>`${t.action==='connect'?`<p class="fine">${connectNote}</p>`:''}<p><span role="img" aria-label="${setupMarks[t.state][1]}" title="${setupMarks[t.state][1]}">${setupMarks[t.state][0]}</span> ${esc(t.text)}${
@@ -111,13 +105,12 @@ function setupHtml(s,now=Date.now()) {
   const bridge=lines('bridge'), offer=lines('offer'), more=lines('more'), hooks=lines('hooks');
   // Only one <details>. A live redraw keeps just the first one open.
   return `<div class="review-item"><b>${ready?'Ready':next.title||(next.state==='unknown'?'Not confirmed':'Next step')}</b>
-      <p>${!ready?esc(end(next.next||next.text)):chosen?'Both agents are listening in this project. Tell either one what you want and who should lead.'
+      <p>${!ready?esc(end(next.next||next.text)):chosen?'Both agents are connected in this project. Give them something to do together in Bridge, or tell either one what you want and who should lead.'
         :`Your ${setupNames(ran)} sessions appear on the office floor by themselves. Open one to see it there.`}</p></div>
     ${bridge?`<div class="review-item"><b>Connection between Codex and Claude Code</b>${bridge}
-      ${next?.copy?`<pre>${esc(listenPrompt)}</pre><button data-act="copy">Copy message</button>`:''}
       ${!ready && s.project?.bridge?.enabled?'<p class="fine">No longer using both? You can disconnect them in Bridge.</p>':''}</div>`:''}
     <div class="review-item"><b>This PC</b>${lines('pc')}
-      ${steps.some(t=>t.part==='hooks' && t.state!=='done')?'<p class="fine">Hooks are optional. With them you see live activity, send messages to a session and answer approvals here.</p>':''}${hooks}</div>
+      ${steps.some(t=>t.part==='hooks' && t.state!=='done')?'<p class="fine">Hooks are optional. With them you see live activity, send messages to a session and answer approvals here.'+(chosen?' Codex also needs them to go on with shared work by itself.':'')+'</p>':''}${hooks}</div>
     ${offer?`<div class="review-item"><b>Connect Codex and Claude Code · optional</b>
       <p>Lets the two share tasks and messages in one project. Skip this if you use them separately.</p>${offer}</div>`:''}
     ${more?`<details class="review-item"><summary>More details · optional</summary>${more}</details>`:''}
@@ -160,7 +153,6 @@ function showSetup(cwd='') {
       if (d.act==='hooks') run(()=>send('repairHooks'));
       if (d.act==='config') cmd({action:'viewHookConfig',source:d.provider}).then(toast);
       if (d.act==='connect') run(()=>bridgeRequest(box,cwd,'connect'),connectDone);
-      if (d.act==='copy') navigator.clipboard.writeText(listenPrompt).then(()=>toast('Message copied.'),()=>toast('Could not copy. Select the text instead.'));
       if (d.act==='remove' && confirm('Remove this folder from Crewfloor? Its files are not touched.')) {
         const r=await send('removeFolder',{cwd});
         if (r) { toast(r.message); await poll(); showSetup(); }

@@ -56,10 +56,10 @@ function runStatus(t) {
 function taskCard(t,i) {
   const active=t.run && ['starting','running'].includes(t.run.status);
   return `<div class="review-item"><b>${esc(t.title)}</b>
-    <p>${providerName(t.lead)} leads · ${providerName(t.worker)} works · ${esc(taskStatus(t))}</p>
+    <p>${providerName(t.lead)} leads · ${providerName(t.worker)} works · ${esc(taskStatus(t))}${t.created_by==='user'?' · started by you':''}</p>
     ${runStatus(t).map(line=>`<p>${esc(line)}</p>`).join('')}
     ${t.recovery||t.quietWorker?`<p class="fine">${esc(recoveryText(t))}</p>`:''}
-    <details><summary>Brief and results</summary><p class="fine">Written by the agents and not verified by Crewfloor.</p>
+    <details><summary>Brief and results</summary><p class="fine">${t.created_by==='user'?'You wrote the brief. Results come from the agents':'Written by the agents'} and ${t.created_by==='user'?'are ':''}not verified by Crewfloor.</p>
       <pre>${esc(t.brief)}</pre>${t.result?`<b>Result</b><pre>${esc(t.result)}</pre>`:''}${t.review?`<b>Review</b><pre>${esc(t.review)}</pre>`:''}</details>
     ${openTask(t)?`<div class="review-actions">
       ${t.recovery?.canRemind?`<button data-remind="${i}">Remind ${providerName(t.waiting_for)}</button>`:''}
@@ -108,8 +108,18 @@ function livePanel(box,{read,html,wire,every,keepOpen=false}) {
   return load;
 }
 
-const connectNote='Connect adds one entry to .mcp.json and .codex/config.toml in this folder and allows both agents to coordinate here. Existing entries are kept, with a backup. Each provider may still ask you to allow the server once.';
-const connectDone='Connected. Restart open Codex and Claude Code sessions in this folder.';
+const connectNote='Connect adds one entry to .mcp.json, .codex/config.toml and .claude/settings.local.json in this folder. Both agents can then share work here and answer each other without you, which uses their normal quota. Existing entries are kept, with a backup. Each provider may still ask you to allow the server once.';
+const connectDone='Connected. Restart open Codex and Claude Code sessions in this folder once.';
+const wakeNote='This project was connected before idle agents could be woken. Update it once, and Claude Code hears the other agent even after its turn has ended.';
+const standbyText={shared:'During shared work',always:'Whenever Claude Code is around',off:'Never'};
+const standbyNote={shared:'Codex goes back to listening by itself while you share work, and stays free for you otherwise.',
+  always:'Codex listens after every turn while Claude Code is around. To give it something else, press Stop in Codex first, or it may read your message only when the wait ends.',
+  off:'Codex still reads what is waiting when its turn ends, but does not keep listening.'};
+// Where a new task goes first, and whether anyone has to do something for it to move.
+function startedText(r) {
+  const who=providerName(r.worker);
+  return r.heard?`Started. ${who} is listening and takes it now.`:`Started. ${who} takes it when its current turn ends. If it is idle, send it any message once.`;
+}
 
 const bridgeRequest=(anchor,cwd,op,fields={})=>panelRequest(anchor,{action:'bridge',cwd,op,...fields});
 async function panelRequest(anchor,body) {
@@ -129,7 +139,11 @@ function bridgeHtml(r) {
       <div class="review-actions">${linked?'':'<button id="bridgeConnect" class="primary">Connect Codex and Claude Code</button>'}
         ${r.enabled?'<button id="bridgeRefresh">Refresh</button><button id="bridgeOff">Disconnect</button>':''}</div>
       ${linked?'':'<details class="review-item" id="bridgeSetup"><summary>Set up by hand instead</summary><div></div></details>'}
-      ${tasks.map(taskCard).join('')||`<p class="empty">${r.enabled?'No shared tasks yet. Try telling either agent: “Work with '+(r.seen?.claude&&!r.seen?.codex?'Codex':'the other agent')+' on this. You lead and review.”':'Not connected. Nothing is shared.'}</p>`}`;
+      ${linked&&!set.wake?`<div class="review-item"><p>${wakeNote}</p><div class="review-actions"><button id="bridgeWake" class="primary">Update this project</button></div></div>`:''}
+      ${linked?`<div class="review-item"><label for="standby">Codex listens</label>
+        <select id="standby">${Object.entries(standbyText).map(([k,v])=>`<option value="${k}" ${k===(r.standby||'shared')?'selected':''}>${v}</option>`).join('')}</select>
+        <p class="fine">${standbyNote[r.standby||'shared']}${set.wake?' Claude Code always listens in the background, without using tokens.':''}</p></div>`:''}
+      ${tasks.map(taskCard).join('')||`<p class="empty">${r.enabled?'No shared tasks yet.':'Not connected. Nothing is shared.'}</p>`}`;
 }
 
 function showBridge(cwd) {
@@ -137,12 +151,28 @@ function showBridge(cwd) {
   showPanel('Agent bridge',`
     <p class="proj-path">${esc(cwd)}</p>
     <p class="fine">Codex and Claude Code can share tasks and updates in this folder. Tell either one what you want and who should lead. The other does the work, and the lead reviews it.</p>
+    <form id="bridgeStart" hidden><label for="startBrief">What should they work on together?</label>
+      <textarea id="startBrief" rows="3" maxlength="6000" placeholder="Goal, files and what done looks like"></textarea>
+      <div class="review-actions"><select id="startLead" aria-label="Who leads"><option value="claude">Claude Code leads, Codex works</option><option value="codex">Codex leads, Claude Code works</option></select>
+        <button class="primary">Start</button></div></form>
     <div id="bridgeBody" aria-live="polite">Loading…</div>`);
-  const box=$('#bridgeBody');
+  const box=$('#bridgeBody'), form=$('#bridgeStart');
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const field=$('#startBrief'), button=form.querySelector('button');
+    if (!field.value.trim()) { field.focus(); return; }
+    button.disabled=true;
+    const r=await bridgeRequest(form,cwd,'start',{lead:$('#startLead').value,brief:field.value});
+    button.disabled=false;
+    if (r) { field.value=''; load(); toast(startedText(r)); }
+  };
   const wire=(r,run)=>{
     const tasks=r.tasks||[], linked=isLinked(r);
+    form.hidden=!linked; // Outside the redrawn part, so typing is never lost.
     const act=(op,fields={},note)=>run(()=>bridgeRequest(box,cwd,op,fields),note);
     if (!linked) $('#bridgeConnect').onclick=()=>act('connect',{},connectDone);
+    if ($('#bridgeWake')) $('#bridgeWake').onclick=()=>act('connect',{},'Updated. Claude Code listens after its next turn here.');
+    if ($('#standby')) $('#standby').onchange=e=>act('standby',{mode:e.target.value},'Saved. It applies when Codex ends its next turn.');
     if (r.enabled) {
       $('#bridgeRefresh').onclick=()=>load();
       $('#bridgeOff').onclick=()=>{ if (confirm('Disconnect both agents in this folder? Approvals end. Tasks are kept.')) act('disconnect',{},'Disconnected.'); };
@@ -156,7 +186,8 @@ function showBridge(cwd) {
       slot.innerHTML=`<p class="fine">Add the text yourself, restart both sessions, then turn sharing on. Paths are specific to this PC, so keep them out of Git.</p>
         ${r.enabled?'':'<button id="bridgeOn">Turn on without editing files</button>'}
         <b>Codex · .codex/config.toml in the project folder. Codex must trust the project</b><pre>${esc(s.codex)}</pre>
-        <b>Claude Code · .mcp.json in the project folder</b><pre>${esc(s.claude)}</pre>`;
+        <b>Claude Code · .mcp.json in the project folder</b><pre>${esc(s.claude)}</pre>
+        <b>Optional, wakes an idle Claude Code session · .claude/settings.local.json</b><pre>${esc(s.wake)}</pre>`;
       if ($('#bridgeOn')) $('#bridgeOn').onclick=()=>act('enable',{},'Sharing is on for this project.');
     };
     box.onclick=e=>{

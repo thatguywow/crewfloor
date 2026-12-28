@@ -122,6 +122,38 @@ function Test-AutoRule($toolName, $x) {
   } catch {}
 }
 
+# In a connected project, the end of a turn can lead straight to the other agent's work. See bridge-turn.cjs.
+function Get-TurnEndNotice {
+  if ($Probe -or $env:CREWFLOOR_RUN -or $j.agent_id) { return }
+  $where=if (!$isCodex -and $env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { "$($j.cwd)" }
+  $list=Join-Path $dir 'linked.json'
+  if (!$where -or ![IO.File]::Exists($list)) { return }
+  $key=$where.Replace('/','\').TrimEnd('\')+'\'
+  try { $projects=([IO.File]::ReadAllText($list) | ConvertFrom-Json -ErrorAction Stop).projects } catch { return }
+  $known=@($projects | Where-Object { $_.project -and $key.StartsWith("$($_.project)\",[StringComparison]::OrdinalIgnoreCase) })
+  $script=Join-Path $PSScriptRoot 'bridge-turn.cjs'
+  $node=(Get-Command node -CommandType Application | Select-Object -First 1).Source
+  if (!$known.Count -or !$node -or ![IO.File]::Exists($script)) { return }
+  $proc=New-Object Diagnostics.Process
+  try {
+    $start=$proc.StartInfo
+    $start.FileName=$node
+    $start.Arguments="--no-warnings `"$script`" stop"
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$start.RedirectStandardInput=$start.RedirectStandardOutput=$start.RedirectStandardError=$true
+    $start.StandardOutputEncoding=$utf8NoBom
+    [void]$proc.Start()
+    $text=$proc.StandardOutput.ReadToEndAsync()
+    $null=$proc.StandardError.ReadToEndAsync()
+    $bytes=$utf8NoBom.GetBytes((ConvertTo-Json @{dir=$dir;role=$(if ($isCodex) { 'codex' } else { 'claude' });cwd=$where;transcript="$($j.transcript_path)";active=($j.stop_hook_active -eq $true)} -Compress))
+    $proc.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+    $proc.StandardInput.Close()
+    # The provider allows this hook 10 seconds in total. A slow answer must not hold up the end of a turn.
+    if (!$proc.WaitForExit(5000)) { $proc.Kill(); return }
+    return "$(($text.Result | ConvertFrom-Json).reason)"
+  } catch {} finally { $proc.Dispose() }
+}
+
 # Heartbeat marker for this agent session + global last-hook timestamp
 if (!$childEvent) {
   if (!$Probe) { [IO.File]::WriteAllText("$k.event", $e, $utf8NoBom) }
@@ -244,6 +276,7 @@ if ($e -eq 'UserPromptSubmit') {
     Remove-Item "$k.fire", "$k.msg" -Force
   } else {
     $m = Receive-OfficeMessage
+    if (!$m) { $m = Get-TurnEndNotice }
   }
   if ($m) {
     # Returning a queued message asks the provider to continue the turn.

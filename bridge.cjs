@@ -7,7 +7,7 @@ const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 const {projectKey}=require('./memory.cjs');
 const {exchange}=require('./peer.cjs');
-const {connect,disconnect,written,configured,claudeEntry,codexBlock,ConnectError}=require('./bridge-connect.cjs');
+const {connect,disconnect,written,configured,claudeEntry,codexBlock,wakeText,ConnectError}=require('./bridge-connect.cjs');
 
 const day=86400000;
 const roles=['codex','claude'];
@@ -49,6 +49,7 @@ function open(dir,create) {
   }
   const {DatabaseSync}=require('node:sqlite');
   const db=new DatabaseSync(file);
+  db.dir=dir;
   try {
     db.exec('PRAGMA busy_timeout=2000; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;');
     return db;
@@ -100,7 +101,7 @@ const turnItem=task=>`task:${task.id}:${task.revision}`;
 function view(db,task,full) {
   const next=turn(task);
   const out={id:task.id,title:task.title,state:task.state,revision:task.revision,lead:task.lead,worker:worker(task),
-    waiting_for:next,last_actor:task.actor,changed:task.changed,
+    created_by:task.creator,waiting_for:next,last_actor:task.actor,changed:task.changed,
     // Returned to a client of that role. This does not mean read, accepted or done.
     delivered_at:next?receipt(db,turnItem(task),next):null};
   if (full) Object.assign(out,{brief:task.brief,result:task.result,review:task.review,review_rounds:task.rounds,
@@ -109,7 +110,8 @@ function view(db,task,full) {
 }
 
 // Text this role has not fetched yet. For notices, skip anything already announced or covered by a run.
-function pending(dir,cwd,project,role,now,forNotice) {
+function pending(dir,cwd,project,role,now,mode) {
+  const forNotice=mode===true;
   const inbox=exchange(dir,cwd,role,'queued',null,now).items;
   return transact(dir,false,db=>{
     const fresh=item=>!receipt(db,item,role) && !(forNotice && db.prepare('SELECT 1 FROM notices WHERE item=?').get(item));
@@ -117,7 +119,7 @@ function pending(dir,cwd,project,role,now,forNotice) {
     const tasks=db.prepare('SELECT * FROM tasks WHERE project=?').all(project)
       .filter(t=>turn(t)===role && t.actor!==role && !(forNotice && db.prepare(`SELECT 1 FROM runs WHERE task=? AND status IN ${activeRun}`).get(t.id)))
       .map(turnItem).filter(fresh);
-    return forNotice?{messages,tasks}:{messages:messages.length,tasks:tasks.length};
+    return mode?{messages,tasks}:{messages:messages.length,tasks:tasks.length};
   });
 }
 
@@ -142,9 +144,55 @@ function entries(dir,project,next) {
     return known;
   });
 }
-function listenerExpiry(db,project,now) {
+function waitRow(db,project,now) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='listening'").get()) return {};
   return Object.fromEntries(db.prepare('SELECT role,until FROM listening WHERE project=? AND until>?').all(project,now).map(r=>[r.role,r.until]));
+}
+// Each idle Claude Code session with a background listener keeps one small file fresh. See bridge-turn.cjs.
+const standbyLasts=70000;
+const standbyLive=(r,now)=>!r.busy && now-r.at<standbyLasts;
+function standbyRecords(dir,project,role) {
+  let names=[];
+  try { names=fs.readdirSync(dir).filter(n=>n.endsWith('.standby')); } catch {}
+  return names.flatMap(n=>{
+    try { const r=JSON.parse(fs.readFileSync(path.join(dir,n),'utf8')); return r.project===project && (!role || r.role===role) && whole(r.at,1,8e15) && whole(r.started,1,8e15)?[r]:[]; }
+    catch { return []; }
+  });
+}
+// Who hears the other agent right now: an open wait call or a background listener.
+function listeners(db,project,now) {
+  const until=waitRow(db,project,now);
+  for (const r of standbyRecords(db.dir,project)) if (roles.includes(r.role) && standbyLive(r,now)) until[r.role]=Math.max(until[r.role]??0,r.at+standbyLasts);
+  return until;
+}
+const seenAt=(db,project,role)=>db.prepare('SELECT at FROM seen WHERE project=? AND role=?').get(project,role)?.at??0;
+
+// When Codex should listen between turns: during shared work, always while the other agent is around, or never.
+const standbyModes=['shared','always','off'];
+const autoTables=`CREATE TABLE IF NOT EXISTS options (project TEXT PRIMARY KEY, standby TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS nudges (project TEXT NOT NULL, role TEXT NOT NULL, item TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(project,role,item)) STRICT;`;
+function options(db,project) {
+  const known=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='options'").get() && db.prepare('SELECT standby FROM options WHERE project=?').get(project)?.standby;
+  return {standby:standbyModes.includes(known)?known:'shared'};
+}
+// Hooks run in every project. This short list lets them leave unconnected ones at once, without opening the store.
+const linkedFile=dir=>path.join(dir,'linked.json');
+function linked(dir) {
+  try { const list=JSON.parse(fs.readFileSync(linkedFile(dir),'utf8')).projects; return Array.isArray(list)?list:[]; } catch { return []; }
+}
+function nearestLinked(dir,cwd) {
+  let key;
+  try { key=projectKey(cwd); } catch { return null; }
+  return linked(dir).filter(p=>typeof p?.project==='string' && (key===p.project || key.startsWith(p.project+'\\'))).sort((a,b)=>b.project.length-a.project.length)[0]??null;
+}
+function syncLinked(dir) {
+  const rows=transact(dir,false,db=>db?db.prepare('SELECT project,cwd FROM projects WHERE enabled=1 ORDER BY project').all():[]);
+  const next=JSON.stringify({projects:rows.map(r=>({project:r.project,cwd:r.cwd,wake:configured(r.cwd).wake}))});
+  let now=null;
+  try { now=fs.readFileSync(linkedFile(dir),'utf8'); } catch {}
+  if (now===next || (now===null && !rows.length)) return;
+  const temp=`${linkedFile(dir)}.${process.pid}.tmp`;
+  try { fs.writeFileSync(temp,next); fs.renameSync(temp,linkedFile(dir)); } finally { fs.rmSync(temp,{force:true}); }
 }
 
 // A reminder is a dashboard-only hint to an open session. Recheck all guards inside
@@ -160,6 +208,22 @@ function recovery(db,t,now,until) {
   return {since,remindedAt:reminded?.at??null};
 }
 
+function createTask(db,project,creator,lead,title,brief,now) {
+  title=text(title,limits.title,'a title'); brief=text(brief,limits.brief,'a brief');
+  db.prepare(`DELETE FROM tasks WHERE state IN ('approved','declined','cancelled') AND changed<?`).run(now-30*day);
+  for (const table of ['events','grants','runs']) db.exec(`DELETE FROM ${table} WHERE task NOT IN (SELECT id FROM tasks)`);
+  db.prepare('DELETE FROM receipts WHERE delivered<?').run(now-30*day);
+  db.prepare(`DELETE FROM notices WHERE at<? AND item NOT IN
+    (SELECT 'reminder:task:'||id||':'||revision FROM tasks UNION SELECT 'task:'||id||':'||revision FROM tasks)`).run(now-30*day);
+  const count=db.prepare("SELECT count(*) AS n FROM tasks WHERE project=? AND state NOT IN ('approved','declined','cancelled')").get(project).n;
+  need(count<limits.openTasks,'Too many open tasks. Finish or cancel one first.');
+  // The creator already knows the brief, so a task it will do itself starts in progress.
+  const id=randomUUID(), state=creator===other(lead)?'working':'offered';
+  db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?,1,0,NULL,NULL,?,?,?,?)').run(id,project,title,brief,lead,state,creator,creator,now,now);
+  db.prepare("INSERT INTO events(task,revision,at,actor,kind) VALUES(?,1,?,?,'created')").run(id,now,creator);
+  return load(db,project,id);
+}
+
 // --- Agent operations. The role comes from the server process, never from a tool argument. ---
 function agent(dir,cwd,role,op,q={},now=Date.now()) {
   need(roles.includes(role),'Start the bridge with the codex or claude role.');
@@ -167,12 +231,12 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
   const enabled=transact(dir,false,db=>!!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled);
   // Proof that a client of this role loaded the server for this project.
   if (enabled) transact(dir,false,db=>db.prepare('INSERT INTO seen VALUES(?,?,?) ON CONFLICT DO UPDATE SET at=excluded.at').run(project,role,now));
-  if (op==='hello') return {};
+  if (op==='hello') { if (enabled && !linked(dir).some(p=>p.project===project)) syncLinked(dir); return {}; }
   if (op==='status') return {project:cwd,role,enabled};
   need(enabled,'The user has not turned on the agent bridge for this project. Ask them to choose Projects, Bridge, then Connect in Crewfloor.');
 
   if (op==='send') return exchange(dir,cwd,role,'post',q.body,now);
-  if (op==='waiting') return {waiting:pending(dir,cwd,project,role,now,false),peer_listening:!!transact(dir,false,db=>listenerExpiry(db,project,now))[other(role)]};
+  if (op==='waiting') return {waiting:pending(dir,cwd,project,role,now,false),peer_listening:!!transact(dir,false,db=>listeners(db,project,now))[other(role)]};
   if (op==='listen') {
     transact(dir,false,db=>{
       db.exec(listeningTable);
@@ -218,21 +282,8 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
       return {task:view(db,task,true)};
     }
     if (op==='create') {
-      const title=text(q.title,limits.title,'a title'), brief=text(q.brief,limits.brief,'a brief');
       need(['me','peer'].includes(q.lead),'Say who leads this task: me or peer.');
-      db.prepare(`DELETE FROM tasks WHERE state IN ('approved','declined','cancelled') AND changed<?`).run(now-30*day);
-      for (const table of ['events','grants','runs']) db.exec(`DELETE FROM ${table} WHERE task NOT IN (SELECT id FROM tasks)`);
-      db.prepare('DELETE FROM receipts WHERE delivered<?').run(now-30*day);
-      db.prepare(`DELETE FROM notices WHERE at<? AND item NOT IN
-        (SELECT 'reminder:task:'||id||':'||revision FROM tasks UNION SELECT 'task:'||id||':'||revision FROM tasks)`).run(now-30*day);
-      const count=db.prepare("SELECT count(*) AS n FROM tasks WHERE project=? AND state NOT IN ('approved','declined','cancelled')").get(project).n;
-      need(count<limits.openTasks,'Too many open tasks. Finish or cancel one first.');
-      const lead=q.lead==='me'?role:other(role);
-      // The creator already knows the brief, so a task it will do itself starts in progress.
-      const task={id:randomUUID(),title,brief,lead,state:lead===role?'offered':'working'};
-      db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?,1,0,NULL,NULL,?,?,?,?)').run(task.id,project,title,brief,lead,task.state,role,role,now,now);
-      db.prepare("INSERT INTO events(task,revision,at,actor,kind) VALUES(?,1,?,?,'created')").run(task.id,now,role);
-      return {task:view(db,load(db,project,task.id),true)};
+      return {task:view(db,createTask(db,project,role,q.lead==='me'?role:other(role),q.title,q.brief,now),true)};
     }
     need(whole(q.revision,1,1e9),'Pass the revision you last read.');
     const task=load(db,project,q.task_id,q.revision);
@@ -278,12 +329,13 @@ function prompt(task,provider) {
   ].join('\n');
 }
 function office(dir,q,now=Date.now()) {
-  if (q.op==='setup') return {codex:setup('codex',q.cwd),claude:setup('claude',q.cwd)};
+  if (q.op==='setup') return {codex:setup('codex',q.cwd),claude:setup('claude',q.cwd),wake:wakeText()};
   if (q.op==='connect') {
     const project=projectKey(q.cwd);
     const result=connect(q.cwd,entries(dir,project));
     office(dir,{op:'enable',cwd:q.cwd},now);
     entries(dir,project,written(q.cwd));
+    syncLinked(dir);
     return result;
   }
   if (q.op==='disconnect') {
@@ -291,6 +343,7 @@ function office(dir,q,now=Date.now()) {
     if (fs.existsSync(path.join(dir,'bridge.sqlite'))) office(dir,{op:'disable',cwd:q.cwd},now);
     const project=projectKey(q.cwd), result=disconnect(q.cwd,entries(dir,project));
     entries(dir,project,{});
+    syncLinked(dir);
     return result;
   }
   if (q.op==='notices') {
@@ -302,11 +355,27 @@ function office(dir,q,now=Date.now()) {
   }
   if (q.op==='enable') {
     const project=projectKey(q.cwd);
-    return transact(dir,true,db=>{
+    const result=transact(dir,true,db=>{
       db.prepare('INSERT INTO projects VALUES(?,?,1,?) ON CONFLICT(project) DO UPDATE SET enabled=1,cwd=excluded.cwd,changed=excluded.changed').run(project,q.cwd,now);
       return {enabled:true};
     });
+    syncLinked(dir);
+    return result;
   }
+  if (q.op==='disable') {
+    const project=projectKey(q.cwd);
+    transact(dir,false,db=>{
+      need(db,'Turn on the bridge for this project first.');
+      db.prepare('UPDATE projects SET enabled=0,changed=? WHERE project=?').run(now,project);
+      // Earlier contact says nothing about a later connection.
+      db.exec(listeningTable);
+      for (const table of ['seen','listening']) db.prepare(`DELETE FROM ${table} WHERE project=?`).run(project);
+      db.prepare('DELETE FROM grants WHERE task IN (SELECT id FROM tasks WHERE project=?)').run(project);
+    });
+    syncLinked(dir);
+    return {enabled:false};
+  }
+  if (q.op==='active' || q.op==='list') syncLinked(dir); // Also covers projects connected by an earlier version.
   return transact(dir,false,db=>{
     if (q.op==='claim') return claim(db,q,now);
     if (q.op==='begin') {
@@ -351,13 +420,13 @@ function office(dir,q,now=Date.now()) {
     const project=projectKey(q.cwd);
     if (q.op==='list') {
       const connection=configured(q.cwd);
-      if (!db) return {enabled:false,configured:connection,seen:{},listening:{},listeningUntil:{},tasks:[]};
+      if (!db) return {enabled:false,configured:connection,seen:{},listening:{},listeningUntil:{},standby:'shared',tasks:[]};
       const enabled=!!db.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled;
-      const listeningUntil=enabled?listenerExpiry(db,project,now):{};
+      const listeningUntil=enabled?listeners(db,project,now):{};
       const seen=Object.fromEntries(db.prepare('SELECT role,at FROM seen WHERE project=?').all(project).map(r=>[r.role,r.at]));
       // Silence is only a hint. Long-running work may not touch the bridge.
       // Keep it separate from reminder eligibility: the worker already accepted.
-      return {enabled,configured:connection,listeningUntil,seen,
+      return {enabled,configured:connection,listeningUntil,seen,standby:options(db,project).standby,
         listening:Object.fromEntries(Object.keys(listeningUntil).map(role=>[role,true])),
         tasks:db.prepare(`SELECT * FROM tasks WHERE project=? ORDER BY state IN ('approved','declined','cancelled'),changed DESC LIMIT 20`).all(project).map(t=>({...view(db,t,true),
           quietWorker:enabled && t.state==='working' && !listeningUntil[worker(t)]
@@ -367,13 +436,20 @@ function office(dir,q,now=Date.now()) {
           run:db.prepare('SELECT provider,revision,status,detail,changed FROM runs WHERE task=? ORDER BY created DESC,rowid DESC LIMIT 1').get(t.id)??null}))};
     }
     need(db,'Turn on the bridge for this project first.');
-    if (q.op==='disable') {
-      db.prepare('UPDATE projects SET enabled=0,changed=? WHERE project=?').run(now,project);
-      // Earlier contact says nothing about a later connection.
-      db.exec(listeningTable);
-      for (const table of ['seen','listening']) db.prepare(`DELETE FROM ${table} WHERE project=?`).run(project);
-      db.prepare('DELETE FROM grants WHERE task IN (SELECT id FROM tasks WHERE project=?)').run(project);
-      return {enabled:false};
+    if (q.op==='standby') {
+      need(standbyModes.includes(q.mode),'Choose shared, always or off.');
+      db.exec(autoTables);
+      db.prepare('INSERT INTO options VALUES(?,?) ON CONFLICT DO UPDATE SET standby=excluded.standby').run(project,q.mode);
+      return {};
+    }
+    if (q.op==='start') {
+      // Written by the user in the dashboard, so neither agent is its author. The worker is told first.
+      need(db.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled,'Connect this project first.');
+      need(roles.includes(q.lead),'Choose codex or claude.');
+      const brief=text(q.brief,limits.brief,'what they should work on');
+      const line=brief.split('\n')[0].trim();
+      const task=createTask(db,project,'user',q.lead,line.length>limits.title?line.slice(0,limits.title-1).trimEnd()+'…':line,brief,now);
+      return {worker:worker(task),heard:!!listeners(db,project,now)[worker(task)]};
     }
     const task=load(db,project,q.task,q.op==='revoke'?undefined:q.revision);
     if (q.op==='revoke') { db.prepare('DELETE FROM grants WHERE task=?').run(task.id); return {}; }
@@ -381,7 +457,7 @@ function office(dir,q,now=Date.now()) {
     if (q.op==='remind') {
       need(db.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled,'The bridge is off for this project.');
       need(q.revision===task.revision && q.role===turn(task),'Refresh the task before sending a reminder.');
-      const status=recovery(db,task,now,listenerExpiry(db,project,now));
+      const status=recovery(db,task,now,listeners(db,project,now));
       need(status && !status.remindedAt,'This turn is no longer waiting for a reminder. Refresh the bridge.');
       db.prepare('INSERT INTO notices VALUES(?,?)').run('reminder:'+turnItem(task),now);
       db.prepare('INSERT OR IGNORE INTO notices VALUES(?,?)').run(turnItem(task),now);
@@ -415,7 +491,10 @@ function office(dir,q,now=Date.now()) {
 // An open session that is listening, or that fetched the task after this approval and may be about to accept, keeps the turn.
 function taken(db,task,provider,grant,now) {
   const fetched=receipt(db,turnItem(task),provider);
-  return !!listenerExpiry(db,task.project,now)[provider] || (fetched>grant.expires-day && now-fetched<5*60000);
+  // An idle session that was already woken for this turn and left it does not hold back a run the user approved.
+  const woken=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='nudges'").get() && db.prepare('SELECT 1 FROM nudges WHERE project=? AND role=? AND item=?').get(task.project,provider,turnItem(task));
+  const hears=woken?waitRow(db,task.project,now):listeners(db,task.project,now);
+  return !!hears[provider] || (fetched>grant.expires-day && now-fetched<5*60000);
 }
 
 // Reserve at most one launch. The caller must report the outcome with op run.
@@ -455,7 +534,9 @@ function setup(role,cwd,script) {
   return role==='claude'?JSON.stringify({mcpServers:{crewfloor:claudeEntry(cwd,script)}},null,2):codexBlock(cwd,script);
 }
 
-module.exports={agent,office,setup,safe,limits,BridgeError};
+module.exports={agent,office,setup,safe,limits,BridgeError,
+  // Shared with bridge-turn.cjs. Not reachable through the agent tools.
+  pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
 if (require.main===module) {
   const [op,role]=process.argv.slice(2);
   try {

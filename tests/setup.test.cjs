@@ -5,35 +5,35 @@ const vm=require('node:vm');
 const assert=require('node:assert/strict');
 const code=fs.readFileSync(require.resolve('../ui/setup.js'),'utf8');
 const pure=code.slice(0,code.indexOf('function showSetup'));
-const {setupSteps,setupState,setupHtml,setupFolders,setupRecent}=vm.runInNewContext(
-  "const providerName=s=>s==='codex'?'Codex':'Claude Code',esc=s=>String(s??'').replace(/[&<>\"]/g,c=>'&#'+c.charCodeAt(0)+';'),connectNote='CONNECT NOTE';"+pure+'\n({setupSteps,setupState,setupHtml,setupFolders,setupRecent})');
+const {setupSteps,setupState,setupHtml,setupFolders}=vm.runInNewContext(
+  "const providerName=s=>s==='codex'?'Codex':'Claude Code',esc=s=>String(s??'').replace(/[&<>\"]/g,c=>'&#'+c.charCodeAt(0)+';'),connectNote='CONNECT NOTE';"+pure+'\n({setupSteps,setupState,setupHtml,setupFolders})');
 
 const both=['codex','claude'], label={codex:'Codex',claude:'Claude Code'}, other=p=>p==='codex'?'claude':'codex';
-const now=Date.parse('2026-12-27T12:00:00Z'), old=now-setupRecent-1, recent=now-60000;
+const now=Date.parse('2026-12-27T12:00:00Z'), old=now-3600000;
 const provider=(more={})=>({folder:true,ran:true,hooks:'ready',signal:'2026-12-27T01:00:00Z',launch:'unavailable',...more});
 const absent=provider({folder:false,ran:false,hooks:'missing',signal:''}), folderOnly=provider({ran:false,hooks:'missing',signal:''});
 const node=(more={})=>({state:'ready',version:'24.1.0',path:'C:\\node\\node.exe',clients:'ready',...more});
 const noNode=node({state:'missing',version:'',path:'',clients:'missing'});
-const linked=(more={})=>({enabled:true,configured:{codex:true,claude:true},seen:{codex:old,claude:old},listening:{codex:true,claude:true},...more});
+const linked=(more={})=>({enabled:true,configured:{codex:true,claude:true,wake:true},seen:{codex:old,claude:old},listening:{},...more});
 const unlinked={enabled:false,configured:{codex:false,claude:false},seen:{},listening:{}};
 const project=(bridge,more={})=>({cwd:'C:\\work\\app',added:false,problem:'',entry:false,bridge,...more});
 const state=(more={})=>({node:node(),codex:provider(),claude:provider(),project:project(unlinked),...more});
 const joined=(b={},more={})=>state({project:project(linked(b),{entry:true}),...more});
 
-const html=s=>setupHtml(s,now), steps=s=>setupSteps(s,now), view=s=>setupState(steps(s));
+const html=s=>setupHtml(s), steps=s=>setupSteps(s), view=s=>setupState(steps(s));
 const text=s=>html(s).replace(/<[^>]*>/g,' ').replace(/\s+/g,' ');
 const card=s=>{ const m=/<b>([^<]*)<\/b>\s*<p>([^<]*)<\/p>/.exec(html(s)); return {title:m[1],body:m[2]}; };
-const claim=/Both agents are listening/;
+const claim=/Both agents are connected/;
 // Checked on every state below. The page and the logic must agree, and the main claim needs both agents.
 function page(s) {
   const out=html(s), c=card(s), b=s.project?.bridge;
   assert.equal(c.title==='Ready',view(s).ready);
-  if (claim.test(out)) assert(b?.enabled && both.every(p=>b.listening[p]) && c.title==='Ready');
+  if (claim.test(out)) assert(b?.enabled && both.every(p=>b.listening[p]||b.seen[p]) && c.title==='Ready');
   if (c.title==='Ready') assert(both.some(p=>s[p].ran));
   assert(out.split('<details').length<=2,'a live redraw keeps only the first expander open');
   assert.equal(out.split('data-act="connect"').length,out.split('CONNECT NOTE').length);
   if (out.includes('data-act="connect"')) assert(out.indexOf('CONNECT NOTE')<out.indexOf('data-act="connect"'));
-  assert.equal(/message below/.test(out),out.includes('data-act="copy"'),'the message is there exactly when the page refers to it');
+  assert(!/message below|data-act="copy"/.test(out),'nobody has to carry a message into a chat');
   assert(!/undefined|null|NaN/.test(out));
   return {...c,out,text:text(s)};
 }
@@ -47,7 +47,7 @@ for (const p of both) for (const gone of [absent,folderOnly]) for (const [name,n
     assert.equal(r.body,`Your ${label[p]} sessions appear on the office floor by themselves. Open one to see it there.`);
     assert.equal(r.text.split(label[other(p)]).length,2,'the missing provider is mentioned once');
     assert(r.text.includes(`${label[other(p)]} has not run on this PC. You can add it later if you want`));
-    assert(!/Install|Connect Codex|data-act="(connect|copy|bridge)"/.test(r.out),'nothing to install, connect or send');
+    assert(!/Install|Connect Codex|data-act="(connect|bridge)"/.test(r.out),'nothing to install, connect or send');
     assert(steps(s).every(t=>t.state!=='todo'));
     // A teammate's entry in a cloned repository is mentioned, and asks for nothing.
     assert.equal(/has a Crewfloor entry, but sharing (is off on this PC|could not be checked)/.test(r.text),!!where?.entry);
@@ -89,37 +89,32 @@ assert(stray.title==='Ready' && stray.text.includes('This project has a Crewfloo
 assert.equal(page(state({project:project({...unlinked,configured:{codex:true,claude:true}},{entry:true})})).body,'Connect Codex and Claude Code in this project.');
 
 // The user connected this project. Now each missing piece is named, and nothing passes without evidence.
-assert.equal(page(joined()).body,'Both agents are listening in this project. Tell either one what you want and who should lead.');
+assert.equal(page(joined()).body,'Both agents are connected in this project. Give them something to do together in Bridge, or tell either one what you want and who should lead.');
+assert.match(page(joined()).text,/Codex has used the connection\. Last .*Claude Code has used the connection\. Last /);
+assert.match(page(joined({listening:{claude:true}})).text,/Claude Code is listening/);
+// A project connected by an earlier version works, with one optional click to bring it up to date.
+const before=page(joined({configured:{codex:true,claude:true}}));
+assert(before.title==='Ready' && before.out.includes('>Update this project<') && !page(joined()).out.includes('data-act="connect"'));
 const expect=(s,title,body,known)=>{ const r=page(s); assert.equal(r.title,title); assert.match(r.body,body); if (known) assert.match(r.text,known); assert(r.out.includes('Connection between Codex and Claude Code') && !r.out.includes('· optional</b>')); return r; };
 expect(joined({enabled:false}),'Next step',/^Connect Codex and Claude Code/,/Sharing is off in this project/);
 expect(joined({configured:{codex:false,claude:false},listening:{}}),'Next step',/^Connect Codex and Claude Code/,/Codex and Claude Code are not set up in this project/);
 for (const p of both) {
-  const o=other(p), restart=p==='codex'?/^Restart Codex .*trust the project.*message below/:/^Restart Claude Code .*allow the crewfloor server.*message below/;
+  const o=other(p), restart=p==='codex'?/^Restart Codex .*trust the project/:/^Restart Claude Code .*allow the crewfloor server/;
   for (const listening of [{},{[p]:true},{[o]:true}]) expect(joined({configured:{[o]:true},listening}),'Next step',/^Connect Codex and Claude Code/,new RegExp(`${label[p]} is not set up in this project`));
   // Two agents that are listening prove more than the files do, but only while sharing is on.
-  assert.match(page(joined({configured:{[o]:true}})).text,/fine while both agents are listening/);
-  expect(joined({enabled:false,configured:{[o]:true}}),'Next step',/^Connect Codex and Claude Code/);
-  expect(joined({listening:{[o]:true},seen:{[o]:old}}),'Next step',restart,new RegExp(`${label[p]} has not used the connection yet`));
-  expect(joined({listening:{[o]:true}}),'Next step',new RegExp(`^Send ${label[p]} the message below\\.$`),new RegExp(`${label[p]} is not listening\\. It last used the connection`));
+  assert.match(page(joined({configured:{[o]:true},listening:{codex:true,claude:true}})).text,/fine while both agents are listening/);
+  expect(joined({enabled:false,configured:{[o]:true},listening:{codex:true,claude:true}}),'Next step',/^Connect Codex and Claude Code/);
+  for (const listening of [{},{[o]:true}]) expect(joined({listening,seen:{[o]:old}}),'Next step',restart,new RegExp(`${label[p]} has not used the connection yet`));
+  assert.equal(page(joined({listening:{[p]:true},seen:{[o]:old}})).title,'Ready');
   // Contact proves more than a session folder, and a provider that never ran is needed only now.
   for (const gone of [absent,folderOnly]) {
-    expect(joined({listening:{[o]:true},seen:{[o]:old}},{[p]:gone}),'Next step',new RegExp(`^Open ${label[p]}, sign in`),new RegExp(`${label[p]} has not run on this PC`));
+    expect(joined({seen:{[o]:old}},{[p]:gone}),'Next step',new RegExp(`^Open ${label[p]}, sign in`),new RegExp(`${label[p]} has not run on this PC`));
     assert.equal(page(joined({},{[p]:gone})).title,'Ready');
   }
-  // A working agent, a fresh start and a closed session look the same. The user can tell, so the message is always there.
-  const busy=joined({listening:{[o]:true},seen:{[p]:recent,[o]:old}});
-  const r=expect(busy,'Check the agent',new RegExp(`^${label[p]} used the connection in the last few minutes\\. If it is still working, wait\\. If it has just started or is idle, send it the message below\\.$`),new RegExp(`${label[p]} is not listening right now`));
-  assert(r.out.includes('data-act="copy"') && !/will answer|Restart/.test(r.text) && !claim.test(r.out));
-  for (const [seen,title] of [[now,'Check the agent'],[now-setupRecent+1,'Check the agent'],[now-setupRecent,'Next step'],[now+setupRecent,'Next step']])
-    assert.equal(page(joined({listening:{[o]:true},seen:{[p]:seen,[o]:old}})).title,title);
-  // One busy and one gone. The one that needs the user comes first.
-  expect(joined({listening:{},seen:{[p]:recent,[o]:old}}),'Next step',new RegExp(`^Send ${label[o]} the message below`),new RegExp(`${label[p]} is not listening right now`));
 }
-assert(setupRecent>=2*60000 && setupRecent<=10*60000);
-assert.equal(page(joined({listening:{},seen:{codex:recent,claude:recent}})).title,'Check the agent');
 // A quiet way out, shown only where Bridge can disconnect and only while something is wrong.
 const wayOut=s=>/No longer using both\? You can disconnect them in Bridge/.test(page(s).text);
-assert(wayOut(joined({listening:{codex:true}})) && wayOut(joined({enabled:true,configured:{}, listening:{}})));
+assert(wayOut(joined({seen:{codex:old}})) && wayOut(joined({enabled:true,configured:{}, listening:{}})));
 assert(!wayOut(joined()) && !wayOut(joined({enabled:false})) && !wayOut(state()));
 
 // Node.js matters once the user has connected, even when it is the reason that the connection cannot be read.
@@ -129,13 +124,13 @@ expect(blind(nodes.old),'Next step',/^Update Node\.js to version 24/,/22\.13\.0/
 expect(blind(nodes.unknown),'Not confirmed',/^Node\.js could not be checked/);
 const failed=expect(blind(node(),'Store is busy.'),'Not confirmed',/^The connection could not be checked\. Store is busy\.$/);
 assert(failed.out.includes('data-act="again"') && !/once Node/.test(failed.out));
-expect(joined({listening:{codex:true},seen:{claude:old}},{node:node({clients:'unknown'})}),'Next step',/^Send Claude Code/,/will use could not be checked/);
+expect(joined({seen:{codex:old}},{node:node({clients:'unknown'})}),'Next step',/^Restart Claude Code/,/will use could not be checked/);
 assert.equal(page(joined({},{node:node({clients:'unknown'})})).title,'Ready');
 assert(!/PATH/.test(page(joined({listening:{}},{node:node({clients:'unknown'})})).text),'unknown is not reported as missing');
 for (const clients of ['old','missing']) {
   expect(joined({listening:{codex:true}},{node:node({clients})}),'Next step',clients==='old'?/^Update or remove the older/:/^Reinstall Node\.js/);
   // Agents that are listening now prove more than a guess about their next start, which stays visible as a note.
-  assert.match(page(joined({},{node:node({clients})})).text,/may fail when you next open the apps/);
+  assert.match(page(joined({listening:{codex:true,claude:true}},{node:node({clients})})).text,/may fail when you next open the apps/);
 }
 // With no session on this PC, that comes before the connection.
 assert.match(page(joined({listening:{},seen:{}},{codex:absent,claude:absent})).body,/^Open Codex or Claude Code/);
@@ -146,6 +141,7 @@ for (const p of both) for (const make of [more=>state({[other(p)]:absent,[p]:pro
     const r=page(make({hooks}));
     assert.equal(r.title,'Ready');
     assert(r.out.includes(`data-act="${act}"`) && /live activity, send messages to a session and answer approvals/.test(r.text));
+    assert.equal(/Codex also needs them to go on with shared work/.test(r.text),!!make({}).project.bridge.enabled);
     assert(r.out.indexOf('Hooks are optional')<r.out.indexOf(`data-act="${act}"`),'the reason comes before the action');
     const fold=r.out.indexOf('<details');
     assert(fold<0 || r.out.indexOf(`data-act="${act}"`)<fold);
@@ -169,4 +165,4 @@ assert(html(state({project:project(unlinked,{added:true})})).includes('data-act=
 assert(html(state()).includes('data-act="bridge"') && !html(state({project:null})).includes('data-act="bridge"'));
 assert.deepEqual(Array.from(setupFolders([{cwd:'C:\\work\\a'},{cwd:'C:\\work\\a'}],[{cwd:'C:\\work\\b'},{cwd:''},{}])),['C:\\work\\a','C:\\work\\b']);
 assert(!/localFolders/.test(code.slice(code.indexOf('function showSetup'))),'the install folder must not be offered as a project');
-console.log('Passed setup for one provider, the optional connection, recently used agents, Node.js, hooks and escaping.');
+console.log('Passed setup for one provider, the optional connection, contact as evidence, Node.js, hooks and escaping.');

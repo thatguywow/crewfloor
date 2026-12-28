@@ -4,7 +4,7 @@ $bridgeStarted=[Diagnostics.Process]::GetCurrentProcess().StartTime.ToFileTimeUt
 $bridge=@{owner="$PID-$bridgeStarted"; recovered=$false; waiting=$true; next=[DateTime]::MinValue; stamp=''; full=[DateTime]::MinValue; blocked=@{}; notices=@(); noticeStamp=''; noticeNext=[DateTime]::MinValue; jobs=[Collections.ArrayList]::new()}
 $bridgeFields=@{
   setup=@(); list=@(); connect=@(); disconnect=@(); enable=@(); disable=@(); revoke=@('task')
-  remind=@('task','revision','role')
+  remind=@('task','revision','role'); start=@('lead','brief'); standby=@('mode')
   grant=@('task','revision','runs','minutes','usd','resume'); lead=@('task','revision','lead'); cancel=@('task','revision')
 }
 
@@ -38,9 +38,10 @@ function Invoke-ProjectBridge($q) {
         $task.recovery | Add-Member canRemind $targets[$role]
       }
     }
-    return @{ok=$true;enabled=$reply.enabled;configured=$reply.configured;seen=$reply.seen;listening=$reply.listening;listeningUntil=$reply.listeningUntil;tasks=$tasks}
+    return @{ok=$true;enabled=$reply.enabled;configured=$reply.configured;seen=$reply.seen;listening=$reply.listening;listeningUntil=$reply.listeningUntil;standby=$reply.standby;tasks=$tasks}
   }
-  if ($op -eq 'setup') { return @{ok=$true;codex=$reply.codex;claude=$reply.claude} }
+  if ($op -eq 'setup') { return @{ok=$true;codex=$reply.codex;claude=$reply.claude;wake=$reply.wake} }
+  if ($op -eq 'start') { return @{ok=$true;worker=$reply.worker;heard=$reply.heard} }
   if ($op -in 'connect','disconnect') { return @{ok=$true;changed=@($reply.changed);notes=@($reply.notes)} }
   if ($op -eq 'grant') { $bridge.waiting=$true; $bridge.stamp=''; $bridge.next=[DateTime]::MinValue }
   return @{ok=$true}

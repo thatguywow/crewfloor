@@ -25,6 +25,9 @@ jobs:
         run: |
           node --no-warnings tests/bridge.test.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --no-warnings tests/bridge-turn.test.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/turn-end.ps1
           ./tests/bridge.ps1
       - name: Check first setup from an empty profile
         shell: powershell

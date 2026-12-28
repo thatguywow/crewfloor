@@ -6,7 +6,7 @@ const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 
 const script=path.join(__dirname,'bridge-mcp.cjs');
-const files={claude:'.mcp.json',codex:path.join('.codex','config.toml')};
+const files={claude:'.mcp.json',codex:path.join('.codex','config.toml'),wake:path.join('.claude','settings.local.json')};
 const suffix='.before-agent-office';
 const begin='# Crewfloor bridge start', end='# Crewfloor bridge end';
 const slashes=s=>s.replaceAll('\\','/');
@@ -20,6 +20,13 @@ const claudeEntry=(cwd,file)=>({command:'node',args:launchArgs('claude',cwd,file
 const codexEntry=(cwd,file)=>`[mcp_servers.crewfloor]\ncommand = "node"\nargs = ${JSON.stringify(launchArgs('codex',cwd,file))}\ntool_timeout_sec = 1800\n`;
 // Both setup paths must produce the exact block that Connect and Disconnect recognize.
 const codexBlock=(cwd,file)=>`${begin}\n${codexEntry(cwd,file)}${end}\n`;
+
+// A background Stop hook in the project's own local settings. It lets an idle Claude Code session hear the other agent.
+const wakeScript=slashes(path.join(__dirname,'bridge-turn.cjs'));
+const wakeHook={type:'command',command:`node --no-warnings "${wakeScript}" listen`,asyncRewake:true,timeout:29400};
+// The client runs this line in a shell, so a path with shell characters cannot be used safely.
+const wakeSafe=!/["$`%!]/.test(wakeScript);
+const wakeText=()=>JSON.stringify({hooks:{Stop:[{hooks:[wakeHook]}]}},null,2);
 
 function read(cwd,name) {
   const file=path.join(cwd,name);
@@ -62,6 +69,30 @@ function planClaude(before,cwd,connecting,known) {
     if (!Object.keys(config.mcpServers).length) delete config.mcpServers;
     if (!Object.keys(config).length) return null;
   }
+  return JSON.stringify(config,null,2)+'\n';
+}
+
+function planWake(before,cwd,connecting,known) {
+  let config={};
+  if (before?.trim()) { try { config=JSON.parse(before); } catch { need(false,'.claude/settings.local.json is not valid JSON. Fix it, then try again.'); } }
+  const hooks=config?.hooks, groups=hooks?.Stop;
+  need(isObject(config) && (hooks===undefined || isObject(hooks)) && (groups===undefined || Array.isArray(groups)),'.claude/settings.local.json has an unexpected format. Set up this project by hand.');
+  const ours=h=>isObject(h) && h.type==='command' && (h.command===wakeHook.command || (!!known && h.command===known));
+  const found=(groups??[]).flatMap(g=>Array.isArray(g?.hooks)?g.hooks.filter(ours):[]);
+  if (connecting && (!wakeSafe || (found.length===1 && found[0].command===wakeHook.command && found[0].asyncRewake===true))) return before;
+  if (!connecting && !found.length) return before;
+  // Drop only our handler. Other hooks stay, also inside the same group.
+  const kept=(groups??[]).flatMap(g=>{
+    if (!Array.isArray(g?.hooks) || !g.hooks.some(ours)) return [g];
+    const rest=g.hooks.filter(h=>!ours(h));
+    return rest.length?[{...g,hooks:rest}]:[];
+  });
+  if (connecting) kept.push({hooks:[{...wakeHook}]});
+  const next={...hooks,Stop:kept};
+  if (!kept.length) delete next.Stop;
+  config.hooks=next;
+  if (!Object.keys(next).length) delete config.hooks;
+  if (!Object.keys(config).length) return null;
   return JSON.stringify(config,null,2)+'\n';
 }
 
@@ -123,7 +154,7 @@ function keepLocal(cwd,names,notes) {
 function change(cwd,connecting,known={}) {
   need(fs.statSync(cwd,{throwIfNoEntry:false})?.isDirectory(),'Project folder not found.');
   // Check both files before writing either one.
-  const plans=[['claude',planClaude],['codex',planCodex]].map(([role,plan])=>{
+  const plans=[['claude',planClaude],['codex',planCodex],['wake',planWake]].map(([role,plan])=>{
     const before=read(cwd,files[role]);
     const after=plan(before,cwd,connecting,known[role]);
     // A file that holds only our own entry needs no backup.
@@ -136,15 +167,17 @@ function change(cwd,connecting,known={}) {
 }
 // What connect writes, kept by the caller so a later version can recognize it.
 function written(cwd) {
-  return {claude:JSON.stringify(claudeEntry(cwd)),codex:codexEntry(cwd)};
+  return {claude:JSON.stringify(claudeEntry(cwd)),codex:codexEntry(cwd),wake:wakeHook.command};
 }
 // Whether each project file has the current entry. This does not show that a client loaded or approved it.
 function configured(cwd) {
   const check=work=>{ try { return work(); } catch { return false; } };
   return {
     claude:check(()=>{ const before=read(cwd,files.claude); return before!==null && planClaude(before,cwd,true)===before; }),
-    codex:check(()=>{ const before=read(cwd,files.codex); return before!==null && planCodex(before,cwd,true)===before; })
+    codex:check(()=>{ const before=read(cwd,files.codex); return before!==null && planCodex(before,cwd,true)===before; }),
+    // Optional. Without it both agents still work, but an idle Claude Code session is not woken.
+    wake:check(()=>{ const before=read(cwd,files.wake); return wakeSafe && before!==null && planWake(before,cwd,true)===before; })
   };
 }
 
-module.exports={connect:(cwd,known)=>change(cwd,true,known),disconnect:(cwd,known)=>change(cwd,false,known),written,configured,claudeEntry,codexEntry,codexBlock,ConnectError};
+module.exports={connect:(cwd,known)=>change(cwd,true,known),disconnect:(cwd,known)=>change(cwd,false,known),written,configured,claudeEntry,codexEntry,codexBlock,wakeText,ConnectError};

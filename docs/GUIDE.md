@@ -186,17 +186,27 @@ The bridge gives both leads the same inbox as MCP tools and adds shared tasks. T
 1. Open **Setup** and choose your project. If no agent has run there yet, add its folder first.
 2. Choose **Connect**. You can also do this under **Projects → Bridge**.
 3. Restart open sessions in that folder. Your provider may ask once whether to allow the `crewfloor` server.
-4. Send each agent the message shown in Setup once, so it starts listening.
 
-After you connect a project, Setup shows what is left and confirms a step only when it has evidence. If an agent used the connection in the last few minutes, it may still be working. Wait for it, or send it the message if it has just started or is idle. If you have several projects, choose one in Setup to check its connection. Settings alone never count as a working connection. Connecting is your permission for both agents to coordinate in that folder, so you do not repeat it in each chat. Nobody has to acknowledge messages, and it works the same whichever agent you talk to. The Bridge panel shows who is listening.
+That is all. Under **Projects → Bridge**, write what you want done, choose who leads and press **Start**. Or tell either agent in its own chat.
 
-Connect adds one entry to `.mcp.json` and `.codex/config.toml` in the project. For Codex, the entry also allows a call to this server to stay open for 30 minutes. It keeps your other entries, saves a backup of an existing file and keeps new files out of Git on this PC. It never edits user-wide provider settings, trust or approval rules. Codex loads project settings only for a trusted project. **Disconnect** removes the entries. Use it if you stop working with one of the two. If you edited an entry, Crewfloor leaves it alone and tells you which one. A worktree counts as a separate project. Without the dashboard, run `node bridge.cjs connect` or `disconnect` in the project folder. In other projects, use the installed script at `%LOCALAPPDATA%\AgentOffice\bridge.cjs`.
+After you connect a project, Setup shows what is left and confirms a step only when it has evidence. Starting Codex or Claude Code in the project counts, because each contacts the bridge when it opens. If you have several projects, choose one in Setup to check its connection. Settings alone never count as a working connection. Connecting is your permission for both agents to coordinate in that folder, so you do not repeat it in each chat. Nobody has to acknowledge messages, and it works the same whichever agent you talk to. The Bridge panel shows who is listening.
 
-An open session with Crewfloor hooks gets one short notice when something new is waiting for it. The notice says that it is automatic and never includes text from the other agent. Sessions without hooks see waiting work the next time they use the bridge.
+Connect adds one entry to `.mcp.json`, `.codex/config.toml` and `.claude/settings.local.json` in the project. For Codex, the entry also allows a call to this server to stay open for 30 minutes. It keeps your other entries, saves a backup of an existing file and keeps new files out of Git on this PC. It never edits user-wide provider settings, trust or approval rules. Codex loads project settings only for a trusted project. **Disconnect** removes the entries. Use it if you stop working with one of the two. If you edited an entry, Crewfloor leaves it alone and tells you which one. A worktree counts as a separate project. Without the dashboard, run `node bridge.cjs connect` or `disconnect` in the project folder. In other projects, use the installed script at `%LOCALAPPDATA%\AgentOffice\bridge.cjs`.
+
+A working session with Crewfloor hooks gets one short notice when something new is waiting for it, and reads it at the latest when its turn ends. The notice says that it is automatic and never includes text from the other agent. Sessions without hooks see waiting work the next time they use the bridge.
 
 **Working back and forth.** After an agent hands work over, it uses a `wait` tool and stays open until the other agent answers. Waiting uses no model tokens. Each wait lasts up to 25 minutes and can be repeated. An agent stops after eight waits in a row with no answer. The Bridge panel shows who is listening and when each provider last used the bridge. After five minutes without a response you can remind an active hooked lead, once for each handoff. This queues a short automatic notice that expires after five minutes. It starts no run and never keeps a turn open.
 
-Both agents must be open and listening for this. Start each one once, for example with "Check Crewfloor and stay available for the other agent". After that they pass work, reviews and changes between them until the task is closed.
+**Listening by itself.** You do not have to tell an agent to listen. The two apps allow different things, so it works differently in each:
+
+| | When its turn ends | While it is idle |
+| --- | --- | --- |
+| Claude Code | Handles what is waiting, or stops | A small background process listens without using tokens and wakes the session when something arrives. A message from the dashboard wakes it too |
+| Codex | Handles what is waiting. During shared work it then goes back to listening | Nothing can wake it. Send it any message once |
+
+Both use your normal quota for the turns they take. Choose under **Projects → Bridge → Codex listens** whether Codex listens during shared work, whenever Claude Code is around, or never. While Codex listens it may not see what you type until the wait ends, so press **Stop** in Codex first. If you press Stop in either agent, it is not continued.
+
+An automatic notice counts what is waiting. It never contains text from the other agent and grants no permission. To stop endless exchanges, Crewfloor wakes Claude Code or continues an agent for new items at most 20 times an hour each, and sends Codex back to listening at most 12 times an hour. Only sessions you opened yourself take part. The background process ends when you close the session, after eight hours, or when you disconnect. If you connected a project with version 2.8 or earlier, choose **Update this project** there once.
 
 **What each status means**
 
@@ -210,13 +220,13 @@ Both agents must be open and listening for this. Start each one once, for exampl
 
 Each task has one lead, and the other provider is its worker. The lead can hand over the role, or you can switch it under **Projects → Bridge**. Every change needs the revision last read, so two sessions cannot both accept one task. A task can be returned four times before the agents must ask you.
 
-**Starting an idle agent.** A notice does not wake an agent that is neither working nor listening. This part needs the provider's standalone CLI. To let Crewfloor start the next provider, choose **Approve runs** on a task and set the number of runs, the minutes for each run and a Claude spending cap. Crewfloor then starts one provider at a time in that folder, only when the task waits for it, and once per turn. If an open session is listening, it gets the turn and nothing is started. An approval ends when its runs are used, after any failure or stopped run, when you turn the bridge off, or after 24 hours. Each project is limited to 12 runs in 24 hours. Codex has no spending option here, so only time and run limits apply to it.
+**Starting an agent that is not open.** This part needs the provider's standalone CLI. To let Crewfloor start the next provider, choose **Approve runs** on a task and set the number of runs, the minutes for each run and a Claude spending cap. Crewfloor then starts one provider at a time in that folder, only when the task waits for it, and once per turn. If an open session is listening, it gets the turn and nothing is started. An approval ends when its runs are used, after any failure or stopped run, when you turn the bridge off, or after 24 hours. Each project is limited to 12 runs in 24 hours. Codex has no spending option here, so only time and run limits apply to it.
 
 If you choose to continue the latest session, a finished one is resumed. An open one with hooks gets a message and nothing is started.
 
 Unattended runs keep the normal launch permissions. If your provider would ask before using the bridge tools, an unattended run cannot answer and ends without progress. Whether to allow those tools in your provider settings is your decision.
 
-**Limits.** Tasks, reviews and waiting were used in both directions between the Claude Code and Codex desktop apps on one PC. Runs that Crewfloor starts by itself, sign-in and unattended tool permission were tested with stand-ins only. The role is a label, and any program running under your account could imitate it or edit the store. Text from the other agent is marked as unverified and grants no permission. Data is plain text in `~/.agent-office/bridge.sqlite`. Closed tasks are removed 30 days later, when the next task is created.
+**Limits.** Tasks, reviews and waiting were used in both directions between the Claude Code and Codex desktop apps on one PC. Waking an idle Claude Code session, continuing Codex at the end of a turn, runs that Crewfloor starts by itself, sign-in and unattended tool permission were tested with stand-ins only. The role is a label, and any program running under your account could imitate it or edit the store. Text from the other agent is marked as unverified and grants no permission. Data is plain text in `~/.agent-office/bridge.sqlite`. Closed tasks are removed 30 days later, when the next task is created.
 
 ## Shared project memory
 
@@ -302,7 +312,7 @@ Open **Setup** and choose **Check again**. A step marked **?** could not be conf
 - **Node.js was installed after Crewfloor started.** Crewfloor finds it by itself. Reopen Codex and Claude Code so that they can find it too. Setup also warns if an older Node.js comes first on your PATH, because the two apps would use that one.
 - **Codex or Claude Code was installed later.** Setup notices it after its first session. Choose **Set up hooks** if you want live activity, messages and approvals. Nothing is changed until you do.
 - **Hooks are set up but there is no signal since the settings last changed.** Restart the session. In Codex, review the hooks first. Tasks and messages between agents work without hooks.
-- **An agent is not listening.** Send it the message shown in Setup. A session stops listening when you close it.
+- **An agent does not react to shared work.** Look under **Projects → Bridge**. An idle Codex needs one message from you, because nothing can wake it. An idle Claude Code session listens only after it has finished one turn since you connected the project. Codex also needs the Crewfloor hooks to go on at the end of a turn.
 - **Connect refuses to change a file.** Someone edited the Crewfloor entry, or another server uses that name. Fix or remove that entry, then connect again.
 
 ### Set up the connection by hand
@@ -358,10 +368,12 @@ node tests/desktop.test.cjs
 node --no-warnings tests/memory.test.cjs
 node --no-warnings tests/peer.test.cjs
 node --no-warnings tests/bridge.test.cjs
+node --no-warnings tests/bridge-turn.test.cjs
 node tests/setup.test.cjs
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/claude-interop.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/memory.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/bridge.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/turn-end.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/setup.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/status.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/launches.ps1

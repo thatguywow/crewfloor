@@ -128,13 +128,13 @@ function checkManualSetup(s,toml) {
   const pasted=toml+shown.codex.trimEnd().replaceAll('\n','\r\n');
   fs.writeFileSync(file('.codex/config.toml'),pasted);
   fs.writeFileSync(file('.mcp.json'),shown.claude);
-  assert.deepEqual(run('list').configured,{claude:true,codex:true},'recognize both manual snippets before opt-in');
+  assert.deepEqual(run('list').configured,{claude:true,codex:true,wake:false},'recognize both manual snippets before opt-in');
   assert.equal(run('list').enabled,false);
-  assert.deepEqual(run('connect').changed,[],'no duplicate or rewrite after manual setup');
+  assert.deepEqual(run('connect').changed,['.claude/settings.local.json'],'no duplicate or rewrite after manual setup');
   assert.equal(text('.codex/config.toml'),pasted);
   run('disconnect');
   assert.equal(text('.codex/config.toml'),toml,'disconnect preserves the pre-existing settings');
-  assert.deepEqual(run('list').configured,{claude:false,codex:false});
+  assert.deepEqual(run('list').configured,{claude:false,codex:false,wake:false});
 }
 
 function connecting() {
@@ -144,8 +144,8 @@ function connecting() {
   const git=(...a)=>spawnSync('git',['-C',cwd,...a],{encoding:'utf8'});
   git('init','-q');
   const run=op=>s.user(op,{},cwd);
-  assert.deepEqual(run('list').configured,{claude:false,codex:false});
-  assert.deepEqual(run('connect').changed.sort(),['.codex/config.toml','.mcp.json']);
+  assert.deepEqual(run('list').configured,{claude:false,codex:false,wake:false});
+  assert.deepEqual(run('connect').changed.sort(),['.claude/settings.local.json','.codex/config.toml','.mcp.json']);
   let state=run('list');
   assert(state.enabled && state.configured.claude && state.configured.codex);
   assert.deepEqual(state.seen,{},'configuration is not proof that a client loaded it');
@@ -231,7 +231,7 @@ function connecting() {
   assert(text('.codex/config.toml').endsWith(section) && !text('.codex/config.toml').includes('crewfloor'));
   fs.writeFileSync(file('.mcp.json'),good.mcp); fs.writeFileSync(file('.codex/config.toml'),good.toml);
   fs.writeFileSync(file('.mcp.json'),good.mcp.replace('"command": "node"','"command": "node", "timeout": 5'));
-  assert.deepEqual(connect(cwd).changed,[],'a working entry with extra options stays');
+  assert.deepEqual(connect(cwd).changed,['.claude/settings.local.json'],'a working entry with extra options stays');
   fs.writeFileSync(file('.mcp.json'),good.mcp);
   disconnect(cwd);
   const linked=path.join(tmp,'linked'), outside=path.join(tmp,'outside');
@@ -476,7 +476,7 @@ function panel() {
   assert(from>=0 && to>from);
   const say=vm.runInNewContext(code.slice(from,to)+'\nconnectionText');
   // Agents check in every few seconds. Unless something visible changes, the panel must not redraw.
-  const html=vm.runInNewContext('const providerName=s=>s,esc=s=>String(s),fmtTime=String,connectNote="";'+code.slice(code.indexOf('const taskText'),code.indexOf('// Keeps an open panel current'))
+  const html=vm.runInNewContext('const providerName=s=>s,esc=s=>String(s),fmtTime=String,connectNote="";'+code.slice(code.indexOf('const wakeNote'),code.indexOf('// Where a new task'))+code.slice(code.indexOf('const taskText'),code.indexOf('// Keeps an open panel current'))
     +code.slice(code.indexOf('const isLinked'),code.indexOf('function showBridge'))+'\nbridgeHtml');
   const state={enabled:true,configured:{codex:true,claude:true},seen:{codex:60000,claude:60000},listening:{},tasks:[]};
   assert.equal(html(state),html({...state,seen:{codex:95000,claude:61000}}));
@@ -484,6 +484,14 @@ function panel() {
   const live={...state,listening:{codex:true},listeningUntil:{codex:120000}};
   assert.equal(html(live),html({...live,seen:{...state.seen,codex:120000},listeningUntil:{codex:180000}}));
   assert.equal(say('codex',true,60000,true),'Listening for the other agent now');
+  const upToDate={...state,configured:{codex:true,claude:true,wake:true}};
+  assert(/id="bridgeWake"/.test(html(state)) && !/bridgeWake|cannot|by hand/.test(html(upToDate)) && /without using tokens/.test(html(upToDate)));
+  for (const mode of ['shared','always','off']) assert.match(html({...upToDate,standby:mode}),new RegExp(`value="${mode}" selected`));
+  assert.match(html({...upToDate,standby:'always'}),/press Stop in Codex first/);
+  assert.doesNotMatch(html({...upToDate,enabled:false}),/standby|bridgeWake/);
+  const started=vm.runInNewContext('const providerName=s=>s;'+code.slice(code.indexOf('function startedText'),code.indexOf('\n}\n',code.indexOf('function startedText'))+3)+'\nstartedText');
+  assert.match(started({worker:'codex',heard:true}),/listening and takes it now/);
+  assert.match(started({worker:'codex',heard:false}),/when its current turn ends\. If it is idle, send it any message once/);
   assert.doesNotMatch(html({...state,enabled:false}),/last used|Listening|Remind/);
   const review={title:'Review',lead:'codex',worker:'claude',state:'submitted',waiting_for:'codex',delivered_at:60000};
   const show=recovery=>html({...state,tasks:[{...review,recovery}]});
@@ -665,8 +673,8 @@ async function waitLimits() {
     const direct=(op,env)=>JSON.parse(spawnSync(process.execPath,['--no-warnings',require.resolve('../bridge.cjs'),op],{encoding:'utf8',cwd:folder,env:{...process.env,USERPROFILE:tmp,HOME:tmp,...env}}).stdout);
     assert.equal(direct('connect',{CREWFLOOR_RUN:'1'}).ok,false);
     assert(!fs.existsSync(path.join(folder,'.mcp.json')));
-    assert.equal(direct('connect',{CREWFLOOR_RUN:''}).changed.length,2);
-    assert.equal(direct('disconnect',{CREWFLOOR_RUN:''}).changed.length,2);
+    assert.equal(direct('connect',{CREWFLOOR_RUN:''}).changed.length,3);
+    assert.equal(direct('disconnect',{CREWFLOOR_RUN:''}).changed.length,3);
     console.log('Passed bridge connection files, opt-in, automatic receipts, notices, hands-free handoffs led by each provider, run limits, protocol and separate server processes.');
   } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
 })().catch(error=>{ console.error(error); process.exitCode=1; });

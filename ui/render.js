@@ -89,6 +89,7 @@ function renderCtl() {
     : !can ? a.source==='codex' ? 'No hook signal yet. In Codex type /hooks and trust them, or restart the session.' : 'No hook signal yet. Restart the session.'
     : idle ? 'Idle: sending restarts it in the background. Close its terminal first.'
     : isIdle(a) ? 'Another session here is waiting too, so this one may still be open. Messages arrive at its next step.'
+    : a.background ? 'Listening in the background. Your message wakes it now.'
     : a.listening && s>=GROUP.listening ? 'Listening for the other agent. Messages arrive once that wait ends.'
     : 'Messages arrive at its next tool step or turn end.';
 }
@@ -122,7 +123,7 @@ function renderAgents() {
         <span><span style="color:${projColor(a.project)}">■</span> ${esc(a.project || 'unknown')}</span>
         ${a.branch ? `<span>⎇ ${esc(a.branch)}</span>` : ''}
         <span>${fmtAge(a.age||0)} ago</span>
-        ${a.listening&&info.key!=='listening'?'<span title="A wait for the other agent is open in the background">Also listening</span>':''}
+        ${a.listening&&info.key!=='listening'?'<span title="Hears the other agent in the background">Also listening</span>':''}
         ${a.signal?`<span>${esc(a.signal)} · ${a.hooked?'Hook seen':'No hook'}</span>`:''}
         <span>${a.source==='local'?'0 tok':a.tokens ? a.tokens.toLocaleString()+' latest tok' : 'Usage unavailable'}</span>
         ${a.tokens ? `<span title="Illustrative token rates, not a bill">${usageLabel(a)}</span>` : ''}

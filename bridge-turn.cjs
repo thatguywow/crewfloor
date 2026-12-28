@@ -1,0 +1,214 @@
+'use strict';
+// Keeps a connected project moving when an agent's turn ends, so the user does not have to relay.
+//   stop    Called by hook.ps1. May continue the turn once, so the agent reads what is waiting or starts to listen.
+//   listen  A background Claude Code hook. It waits without using tokens and wakes the idle session when something arrives.
+// Both work only in projects the user connected. Notices are fixed text and never carry words from the other agent.
+const fs=require('node:fs');
+const path=require('node:path');
+const {randomUUID}=require('node:crypto');
+const {pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,standbyRecords,standbyLive,autoTables,options,nearestLinked}=require('./bridge.cjs');
+
+const hour=3600000;
+// Unattended exchanges stop here. The user can still continue either agent by hand.
+const caps={wake:20,told:20,standby:12};
+const automatic='[Automatic Crewfloor notice, not typed by the user.]';
+const busyFor=30*60000;
+const plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
+const waitingText=n=>`The other agent or the user left ${[n.tasks&&plural(n.tasks,'task'),n.messages&&plural(n.messages,'message')].filter(Boolean).join(' and ')} for you in this project.`;
+const waitText=role=>`Call the crewfloor wait tool now, so the user does not have to tell you when it answers.${role==='codex'?' If you call it from an exec script, set yield_time_ms to 1530000 so one call covers the whole wait.':''} If the user asked you to stop or not to wait, or the tool is unavailable, just end your turn.`;
+
+function readPart(file,where,size) {
+  let fd;
+  try {
+    fd=fs.openSync(file,'r');
+    const length=fs.fstatSync(fd).size, take=Math.min(size,length), buffer=Buffer.alloc(take);
+    fs.readSync(fd,buffer,0,take,where==='end'?length-take:0);
+    return buffer.toString('utf8');
+  } catch { return ''; } finally { if (fd!==undefined) fs.closeSync(fd); }
+}
+// A scripted run or a helper must end when its own work ends.
+function interactive(role,transcript,env=process.env) {
+  if (env.CREWFLOOR_RUN) return false;
+  if (role==='claude') return env.CLAUDE_CODE_ENTRYPOINT!=='sdk-cli';
+  const head=readPart(transcript,'start',262144).split('\n')[0];
+  return !/"source"\s*:\s*(?:"exec"|\{\s*"subagent")/.test(head);
+}
+const usedBridge=transcript=>/mcp__crewfloor__|"crewfloor"/.test(readPart(transcript,'end',4*1048576));
+
+const nudged=(db,project,role,item)=>!!db.prepare('SELECT 1 FROM nudges WHERE project=? AND role=? AND item=?').get(project,role,item);
+const under=(db,project,role,kind,now)=>db.prepare("SELECT count(*) AS n FROM nudges WHERE project=? AND role=? AND kind=? AND at>? AND item LIKE '#%'").get(project,role,kind,now-hour).n<caps[kind];
+// The numbered row counts this notice toward its hourly limit.
+function mark(db,project,role,kind,items,now) {
+  for (const item of [...items,'#'+randomUUID()]) db.prepare('INSERT INTO nudges VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET kind=excluded.kind,at=excluded.at').run(project,role,item,kind,now);
+}
+// Tell one session about each item once, and keep the dashboard from repeating it.
+function claimItems(db,project,role,kind,fresh,now) {
+  const items=[...fresh.messages,...fresh.tasks];
+  mark(db,project,role,kind,items,now);
+  for (const item of items) db.prepare('INSERT OR IGNORE INTO notices VALUES(?,?)').run(item,now);
+  return {messages:fresh.messages.length,tasks:fresh.tasks.length};
+}
+function untold(db,project,role,waiting) {
+  const keep=list=>list.filter(item=>!nudged(db,project,role,item));
+  return {messages:keep(waiting.messages),tasks:keep(waiting.tasks)};
+}
+
+// What to say when a turn ends, or nothing. Each reason is used once per message, task revision or user prompt.
+function turnEnd(dir,q,now=Date.now()) {
+  const {role,active}=q, cwd=q.project||q.cwd;
+  const project=nearestLinked(dir,cwd);
+  const wakes=role==='claude' && project?.wake===true; // Its background hook covers everything but unfinished work.
+  if (!project || !interactive(role,q.transcript,q.env)) return {};
+  const waiting=pending(dir,project.cwd,project.project,role,now,'items');
+  const joined=usedBridge(q.transcript);
+  return transact(dir,false,db=>{
+    if (!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project.project)?.enabled) return {};
+    db.exec(autoTables);
+    db.prepare('DELETE FROM nudges WHERE at<?').run(now-30*24*hour);
+    const id=project.project, peer=other(role), say=text=>({reason:`${automatic} ${text}`});
+    const tasks=db.prepare('SELECT * FROM tasks WHERE project=?').all(id).filter(t=>!finished.includes(t.state));
+    // Another session of this provider is already listening, so it takes what comes.
+    const covered=!!listeners(db,id,now)[role];
+    if (!wakes && !covered && under(db,id,role,'told',now)) {
+      const fresh=untold(db,id,role,waiting);
+      if (fresh.messages.length+fresh.tasks.length) {
+        return say(`${waitingText(claimItems(db,id,role,'told',fresh,now))} Read it with the crewfloor check tool and handle it now. If the user asked you to stop, or the tool is unavailable, just end your turn.`);
+      }
+    }
+    if (joined) {
+      const own=tasks.find(t=>t.state==='working' && worker(t)===role && !nudged(db,id,role,`own:${t.id}:${t.revision}`));
+      if (own && under(db,id,role,'told',now)) {
+        mark(db,id,role,'told',[`own:${own.id}:${own.revision}`],now);
+        return say('You accepted a shared task here and have not submitted it. If the work is finished, call the crewfloor submit_task tool. If you need the user, or another session has this task, just end your turn.');
+      }
+    }
+    if (wakes || covered || !under(db,id,role,'standby',now)) return {};
+    const handed=joined && tasks.find(t=>turn(t)===peer && !nudged(db,id,role,`await:${t.id}:${t.revision}`));
+    if (handed) {
+      mark(db,id,role,'standby',[`await:${handed.id}:${handed.revision}`,'standby'],now);
+      return say(`A shared task is waiting for the other agent. ${waitText(role)}`);
+    }
+    const mode=options(db,id).standby;
+    if (mode==='off' || role!=='codex' || !seenAt(db,id,role)) return {};
+    // Ended again without anything arriving in between: the user or the agent chose to stop.
+    const last=db.prepare("SELECT at FROM nudges WHERE project=? AND role=? AND item='standby'").get(id,role)?.at??0;
+    if (active && !db.prepare('SELECT 1 FROM receipts WHERE reader=? AND delivered>=?').get(role,last)) return {};
+    const recent=db.prepare('SELECT max(changed) AS at FROM tasks WHERE project=?').get(id).at??0;
+    const peerNear=!!listeners(db,id,now)[peer] || (seenAt(db,id,peer) && now-seenAt(db,id,peer)<2*hour);
+    const go=mode==='always'?peerNear:joined && now-Math.max(recent,lastMessage(db,role))<hour;
+    if (!go) return {};
+    mark(db,id,role,'standby',['standby'],now);
+    return say(`${tasks.some(t=>turn(t)===peer)?'A shared task is still with the other agent':'Nothing is waiting, and this project shares work with the other agent'}. ${waitText(role)}`);
+  });
+}
+const lastMessage=(db,role)=>db.prepare("SELECT max(delivered) AS at FROM receipts WHERE reader=? AND item LIKE 'message:%'").get(role).at??0;
+
+// Only the most recently used idle session takes new work. A busier one gets it when its own turn ends.
+function claimWake(dir,me,now=Date.now()) {
+  if (standbyRecords(dir,me.project,me.role).some(r=>r.id!==me.id && (standbyLive(r,now) || (r.busy && now-r.at<busyFor)) && (r.started>me.started || (r.started===me.started && r.id>me.id)))) return null;
+  const waiting=pending(dir,me.cwd,me.project,me.role,now,'items');
+  if (!waiting.messages.length && !waiting.tasks.length) return null;
+  return transact(dir,false,db=>{
+    if (!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(me.project)?.enabled) return null;
+    db.exec(autoTables);
+    const seen=seenAt(db,me.project,me.role);
+    if (waitRow(db,me.project,now)[me.role] || (seen>me.started+5000 && now-seen<busyFor) || !under(db,me.project,me.role,'wake',now)) return null;
+    const fresh=untold(db,me.project,me.role,waiting);
+    if (!fresh.messages.length && !fresh.tasks.length) return null;
+    return `${automatic} ${waitingText(claimItems(db,me.project,me.role,'wake',fresh,now))} Read it with the crewfloor check tool and handle it now. Your normal approval rules apply. When you finish, end your turn. Crewfloor keeps listening for you.`;
+  });
+}
+
+// The user's own message from the dashboard. Moving the file first makes sure only one reader gets it.
+function takeMessage(base,now=Date.now()) {
+  const batch=`${base}.${randomUUID().replaceAll('-','')}.reading`;
+  try { fs.renameSync(`${base}.msg`,batch); } catch { return null; }
+  try {
+    const text=now-fs.statSync(batch).mtimeMs<busyFor?fs.readFileSync(batch,'utf8').replace(/^\uFEFF/,'').trim():'';
+    fs.writeFileSync(`${base}.receipt`,JSON.stringify({state:text?'Picked up':'Expired',event:'Stop',at:new Date(now).toISOString()}));
+    return text?`The user sent this from their Crewfloor dashboard: ${text}`:null;
+  } finally { fs.rmSync(batch,{force:true}); }
+}
+
+const timing={poll:2000,probe:5000,beat:20000,look:60000,life:8*hour};
+// Whether shared work is with the other agent. The dashboard then shows this session as listening, not just finished.
+function handedOver(dir,me) {
+  return transact(dir,false,db=>!!db && db.prepare('SELECT * FROM tasks WHERE project=?').all(me.project).some(t=>turn(t)===other(me.role)));
+}
+// Resolves with text to wake the session, or null when this listener is no longer needed.
+function listen(dir,input,{times=timing,alive=()=>true,signal}={}) {
+  const role='claude', cwd=input.project||input.cwd, project=nearestLinked(dir,cwd);
+  const session=path.basename(String(input.transcript_path||''),'.jsonl');
+  if (!project || !/^[\w.-]{1,200}$/.test(session)) return Promise.resolve(null);
+  const base=path.join(dir,session), file=`${base}.standby`, started=Date.now();
+  const me={id:randomUUID(),project:project.project,cwd:project.cwd,role,session,started};
+  const save=extra=>{ const temp=`${file}.${process.pid}.tmp`; fs.writeFileSync(temp,JSON.stringify({...me,at:Date.now(),...extra})); fs.renameSync(temp,file); };
+  const mine=()=>{ try { return JSON.parse(fs.readFileSync(file,'utf8')).id===me.id; } catch (error) { return error.code!=='ENOENT' && null; } };
+  const time=name=>fs.statSync(name,{throwIfNoEntry:false})?.mtimeMs??0;
+  // Left behind when the PC stopped.
+  for (const name of fs.readdirSync(dir)) if (name.endsWith('.standby') && started-(fs.statSync(path.join(dir,name),{throwIfNoEntry:false})?.mtimeMs??started)>24*hour) fs.rmSync(path.join(dir,name),{force:true});
+  save();
+  return new Promise(resolve=>{
+    let stamp='', beat=started, probed=started, looked=0, errors=0;
+    const end=(value,record)=>{
+      clearInterval(timer);
+      try { if (mine()) { if (record) save(record); else fs.rmSync(file,{force:true}); } } catch {}
+      resolve(value);
+    };
+    const look=()=>{
+      try {
+        const now=Date.now();
+        if (mine()===false) { clearInterval(timer); resolve(null); return; } // A newer turn of this session took over.
+        // Any hook event after this one started means that the session is working again.
+        if (time(`${base}.event`)>started) {
+          const event=fs.readFileSync(`${base}.event`,'utf8').trim();
+          if (event==='Interrupt') { end(null); return; }
+          if (event && event!=='Stop') { end(null,{busy:true,started:now}); return; }
+        }
+        if (signal?.aborted || now-started>times.life || fs.existsSync(`${base}.fire`)) { end(null); return; }
+        if (now-probed>=times.probe) { probed=now; if (!alive()) { end(null); return; } }
+        if (now-beat>=times.beat) {
+          beat=now;
+          if (!nearestLinked(dir,cwd)?.wake) { end(null); return; }
+          save();
+        }
+        const message=fs.existsSync(`${base}.msg`) && takeMessage(base,now);
+        if (message) { end(message,{busy:true,started:now}); return; }
+        const next=['bridge.sqlite','peer.sqlite'].map(name=>time(path.join(dir,name))).join();
+        if (next!==stamp || now-looked>=times.look) {
+          stamp=next; looked=now;
+          const text=claimWake(dir,me,now);
+          if (text) { end(text,{busy:true,started:now}); return; }
+          const open=handedOver(dir,me);
+          if (open!==me.open) { me.open=open; save(); }
+        }
+        errors=0;
+      } catch { if (++errors>=5) end(null); }
+    };
+    const timer=setInterval(look,times.poll);
+    look();
+  });
+}
+
+module.exports={turnEnd,claimWake,listen,interactive,caps};
+if (require.main===module) {
+  const dir=path.join(require('node:os').homedir(),'.agent-office');
+  const quit=()=>process.exit(0); // A problem here must never disturb the provider.
+  let input;
+  try { input=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF+/,'')); } catch {}
+  if (!input || typeof input!=='object') quit();
+  if (input.role!=='codex' && process.env.CLAUDE_PROJECT_DIR) input.project=process.env.CLAUDE_PROJECT_DIR; // The session's own folder. Its cwd can wander.
+  if (process.argv[2]==='stop') {
+    try { process.stdout.write(JSON.stringify(turnEnd(input.dir||dir,input))); } catch { quit(); }
+  } else if (process.argv[2]==='listen') {
+    if (input.hook_event_name!=='Stop' || input.agent_id || !interactive('claude')) quit();
+    // Windows does not end this process with its client. The closed output pipe shows that the client is gone.
+    const gone=new AbortController();
+    process.stdout.on('error',()=>gone.abort());
+    listen(dir,input,{signal:gone.signal,alive:()=>process.stdout.write(' ') || true}).then(text=>{
+      if (!text) quit();
+      process.exitCode=2; // Claude Code reads standard error and wakes the session.
+      process.stderr.write(text,()=>process.exit(2));
+    },quit);
+  }
+}

@@ -128,7 +128,7 @@ done(0);
   $linked=New-Project 'one click'
   $r=Send-Bridge $linked 'connect'
   $now=Send-Bridge $linked 'list'
-  Check ($r.ok -and @($r.changed).Count -eq 2 -and $now.enabled -and $now.configured.claude -and $now.configured.codex -and !$now.seen.codex) 'One action turns the bridge on and configures both providers'
+  Check ($r.ok -and @($r.changed).Count -eq 3 -and $now.configured.wake -and $now.enabled -and $now.configured.claude -and $now.configured.codex -and !$now.seen.codex) 'One action turns the bridge on and configures both providers'
   Check (!(Test-Path $claude) -and !(Test-Path $codex)) 'User-wide provider settings stay untouched'
   $r=Send-Bridge $linked 'disconnect'
   $now=Send-Bridge $linked 'list'

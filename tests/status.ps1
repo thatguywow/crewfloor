@@ -398,6 +398,37 @@ agent(dir,cwd,role,'listen',{until:+ms?Date.now()+Number(ms):0});
   Set-Mark $lead 'event' 'Interrupt'
   [IO.File]::SetLastWriteTimeUtc("$state\$([IO.Path]::GetFileNameWithoutExtension($lead)).hooked",[DateTime]::UtcNow.AddSeconds(5))
   Test-Reason $lead 'done' 'stopped' 'Interrupt hook over desktop history'
+  Write-Host '== Listening in the background'
+  Clear-Sessions
+  $lead=New-ClaudePath
+  $file="$state\$([IO.Path]::GetFileNameWithoutExtension($lead)).standby"
+  function Set-Standby($more=@{},$age=0) { [IO.File]::WriteAllText($file,(ConvertTo-Json (@{role='claude'}+$more) -Compress)); [IO.File]::SetLastWriteTimeUtc($file,[DateTime]::UtcNow.AddSeconds(-$age)) }
+  Save-Rows $lead (New-Prompt),(New-Reply) 10
+  Set-Standby
+  $card=Get-Card $lead
+  Check ($card.listening -and $card.background -and $card.hooked -and !$card.awaiting -and $card.kind -eq 'done' -and $card.reason -eq 'finished') 'A finished session that can be woken stays finished'
+  Set-Standby @{open=$true}
+  Check ((Test-Awaiting $lead) -and (Get-Card $lead).now -eq 'Waiting for the other agent') 'It waits while shared work is with the other agent'
+  Set-Standby @{busy=$true}
+  Check (!(Get-Card $lead).listening -and !(Get-Card $lead).background) 'A woken session no longer listens'
+  Set-Standby @{} 80
+  Check (!(Get-Card $lead).listening) 'A file nobody refreshes is not a listener'
+  [IO.File]::WriteAllText($file,'{broken')
+  Check (!(Get-Card $lead).listening) 'A damaged file is ignored'
+  Save-Rows $lead (New-Prompt),(New-Reply) 3600
+  Set-Standby
+  Check (!(Get-Card $lead)) 'An idle session still leaves the floor'
+  Set-Standby @{open=$true}
+  Check (Test-Awaiting $lead) 'A session that waits for shared work stays on the floor'
+  Save-Rows $lead (New-Prompt),(New-Call 'Bash' 's1')
+  Check (!(Get-Card $lead).background) 'A working session is not in the background'
+  Save-Rows $lead (New-Prompt),(New-Reply) 10
+  Set-Standby
+  $null=Get-Agents
+  $reply=Act @{action='msg';id=$lead;text='Hello'}
+  Check ($reply -match 'wakes this agent now') 'A message to it says what happens'
+  Check ((Act @{action='resume';id=$lead;text='Hello'}) -match 'still open') 'An open session is not started a second time'
+  [IO.File]::Delete($file)
   Write-Host "Passed $passed listening and reason checks with synthetic sessions."
 } finally {
   foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name,$savedEnv[$name]) }

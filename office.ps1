@@ -680,13 +680,20 @@ function Get-Agents {
   foreach ($marker in Get-ChildItem -LiteralPath $state -File -Filter '*.hooked') {
     if ($marker.LastWriteTimeUtc -ge $cutoff) { $signals[$marker.BaseName]=$marker.LastWriteTimeUtc }
   }
+  # An idle Claude Code session in a connected project keeps this file fresh while it can be woken. See bridge-turn.cjs.
+  $standby=@{}
+  foreach ($marker in Get-ChildItem -LiteralPath $state -File -Filter '*.standby') {
+    if ($marker.LastWriteTimeUtc -lt $nowUtc.AddSeconds(-70)) { continue }
+    try { $record=[IO.File]::ReadAllText($marker.FullName) | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+    if (!$record.busy) { $standby[$marker.BaseName]=$record }
+  }
   foreach ($src in @(@('claude', (Join-Path $claude 'projects')), @('codex', (Join-Path $codex 'sessions')))) {
     if (-not (Test-Path $src[1])) { continue }
     foreach ($f in Get-ChildItem $src[1] -Recurse -Filter *.jsonl -File) {
       $mtime = $f.LastWriteTimeUtc
       $live=if ($src[0] -eq 'codex') { $desktopRows[$f.Name] }
       if ($live.internal -and !$pending.ContainsKey($f.BaseName)) { $script:internalCount++; continue }
-      if ($mtime -lt $cutoff -and !$live -and !$signals.ContainsKey($f.BaseName) -and !$pending.ContainsKey($f.BaseName)) {
+      if ($mtime -lt $cutoff -and !$live -and !$signals.ContainsKey($f.BaseName) -and !$pending.ContainsKey($f.BaseName) -and !$standby[$f.BaseName].open) {
         $cache.Remove($f.FullName)
         continue
       }
@@ -703,7 +710,7 @@ function Get-Agents {
       # Keep the existing session horizon as a fallback for missing terminal events.
       $waitSince = if ($src[0] -eq 'claude') { $cutoff } else { $mtime.AddSeconds(-5) }
       $asking = [IO.File]::GetLastWriteTimeUtc("$mark.wait") -ge $waitSince
-      if ($age -gt 1800 -and !$pending.ContainsKey($f.BaseName)) {
+      if ($age -gt 1800 -and !$pending.ContainsKey($f.BaseName) -and !$standby[$f.BaseName].open) {
         $cache.Remove($f.FullName)
         continue
       }
@@ -810,6 +817,11 @@ function Get-Agents {
           $a.now='No recent signal. Completion unconfirmed.'
         }
         $a.hooked = $null -ne $a.hookAge -and $a.hookAge -lt 1800
+        # Listening in the background costs nothing, so a finished turn still shows as finished unless shared work is out.
+        if ($standby[$f.BaseName] -and !$a.sub -and $a.kind -in 'done','quiet') {
+          $a.background=$a.listening=$a.hooked=$true
+          if ($standby[$f.BaseName].open) { $a.awaiting=$true; $a.now='Waiting for the other agent' }
+        }
         $old.current=$a
         $a.queued = Test-Path -LiteralPath "$mark.msg"
         if ($a.queued) {
@@ -1032,7 +1044,7 @@ function Act($q) {
     if (-not $text) { return 'Type a message to broadcast.' }
     $count = 0
     foreach ($a in (Get-Agents)) {
-      if ($a.sub -or -not $a.hooked -or ($a.kind -in 'done','quiet' -and !$a.listening)) { continue }
+      if ($a.sub -or -not $a.hooked -or ($a.kind -in 'done','quiet' -and (!$a.listening -or ($a.background -and !$a.awaiting)))) { continue }
       if ($q.cwd -and $q.cwd -ne $a.cwd) { continue }
       if ($null -ne $q.recipients -and $q.recipients -notcontains $a.id) { continue }
       $bk = Join-Path $state $a.sessionKey
@@ -1087,7 +1099,7 @@ function Act($q) {
       if (-not $text) { return 'Type a message first.' }
       Queue-OfficeMessage $k $text
       Add-Activity 'msg' $label (Short $text 90) $proj $src
-      'Queued. It arrives at the next step.'
+      if ($c.current.background) { 'Sent. It wakes this agent now.' } else { 'Queued. It arrives at the next step.' }
     }
     'rename' {
       $name = Short "$($q.name)" 28
@@ -1132,6 +1144,7 @@ function Act($q) {
     'resume' {
       if ($c.current -and ($c.current.kind -ne 'done' -or $c.current.sub)) { return 'Only a finished lead can be resumed.' }
       # Its session is still open, so a second process would work on the same conversation.
+      if ($c.current.background -and !$c.current.awaiting) { return 'This session is still open. Send it a message instead.' }
       if ($c.current.listening -or $c.current.mayListen) { return 'This lead is waiting for the other agent. Send it a message instead.' }
       $id = [regex]::Match($base, '[0-9a-f]{8}-[0-9a-f-]{27}$').Value
       if (-not $id) { return 'This one cannot be restarted.' }
