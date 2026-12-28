@@ -60,6 +60,7 @@ function turnEnd(dir,q,now=Date.now()) {
   const wakes=role==='claude' && project?.wake===true; // Its background hook covers everything but unfinished work.
   if (!project || !interactive(role,q.transcript,q.env)) return {};
   const waiting=pending(dir,project.cwd,project.project,role,now,'items');
+  const unread=pending(dir,project.cwd,project.project,other(role),now,'items').messages.length;
   const joined=usedBridge(q.transcript);
   return transact(dir,false,db=>{
     if (!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project.project)?.enabled) return {};
@@ -95,7 +96,9 @@ function turnEnd(dir,q,now=Date.now()) {
     if (active && !db.prepare('SELECT 1 FROM receipts WHERE reader=? AND delivered>=?').get(role,last)) return {};
     const recent=db.prepare('SELECT max(changed) AS at FROM tasks WHERE project=?').get(id).at??0;
     const peerNear=!!listeners(db,id,now)[peer] || (seenAt(db,id,peer) && now-seenAt(db,id,peer)<2*hour);
-    const go=mode==='always'?peerNear:joined && now-Math.max(recent,lastMessage(db,role))<hour;
+    // One note from the other agent is not shared work. A task or a reply is.
+    const talk=unread?lastMessage(db,role):Math.min(lastMessage(db,role),lastMessage(db,peer));
+    const go=mode==='always'?peerNear:joined && now-Math.max(recent,talk)<hour;
     if (!go) return {};
     mark(db,id,role,'standby',['standby'],now);
     return say(`${tasks.some(t=>turn(t)===peer)?'A shared task is still with the other agent':'Nothing is waiting, and this project shares work with the other agent'}. ${waitText(role)}`);

@@ -160,7 +160,10 @@ function standby() {
     s.as('codex','status'); s.as('claude','status');
     assert.equal(s.end('codex',chat),undefined,'no shared work, so Codex stays free for the user');
     s.as('claude','send',{body:'x'}); s.end('codex',chat); s.as('codex','check');
+    assert.equal(s.end('codex',chat,{active:true}),undefined,'a single note asks for nothing');
+    s.as('codex','send',{body:'reply'});
     assert.match(s.end('codex',chat,{active:true}),/wait tool.*yield_time_ms to 1530000/);
+    s.as('claude','check');
     assert.equal(s.end('codex',chat,{active:true}),undefined,'nothing came, so it may end');
     assert.equal(s.end('codex',fresh),undefined,'an unrelated chat is left alone');
     s.as('claude','send',{body:'y'}); s.as('codex','check');
