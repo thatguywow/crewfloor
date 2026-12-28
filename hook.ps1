@@ -145,7 +145,7 @@ function Get-BridgeNotice($step) {
     [void]$proc.Start()
     $text=$proc.StandardOutput.ReadToEndAsync()
     $null=$proc.StandardError.ReadToEndAsync()
-    $bytes=$utf8NoBom.GetBytes((ConvertTo-Json @{dir=$dir;role=$(if ($isCodex) { 'codex' } else { 'claude' });cwd=$where;transcript="$($j.transcript_path)";active=($j.stop_hook_active -eq $true)} -Compress))
+    $bytes=$utf8NoBom.GetBytes((ConvertTo-Json @{dir=$dir;role=$(if ($isCodex) { 'codex' } else { 'claude' });cwd=$where;transcript="$($j.transcript_path)";active=($j.stop_hook_active -eq $true);auto=$autoPrompt} -Compress))
     $proc.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
     $proc.StandardInput.Close()
     # The provider allows this hook 10 seconds in total. A slow answer must not hold up the user.
@@ -154,6 +154,9 @@ function Get-BridgeNotice($step) {
     return "$($answer.reason)$($answer.context)"
   } catch {} finally { $proc.Dispose() }
 }
+
+# A notice that Crewfloor queued for Codex arrives as a prompt. It must not undo what the user decided.
+$autoPrompt = "$($j.prompt)".StartsWith('[Automatic Crewfloor notice, not typed by the user.]',[StringComparison]::Ordinal)
 
 # Heartbeat marker for this agent session + global last-hook timestamp
 if (!$childEvent) {
@@ -259,7 +262,7 @@ if (!$childEvent -and (Test-Path -LiteralPath "$k.wait")) {
 }
 
 if ($e -eq 'UserPromptSubmit') {
-  Remove-Item "$k.fire" -Force
+  if (!$autoPrompt) { Remove-Item "$k.fire" -Force }
   $context = Get-BridgeNotice 'prompt'
   if ($context) { Say @{ hookSpecificOutput = @{ hookEventName = $e; additionalContext = $context } } }
 } elseif ($e -eq 'PreToolUse' -and (Test-Path "$k.fire")) {

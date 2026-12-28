@@ -170,6 +170,22 @@ function events(role) {
   assert(end.decision==='block' && /1 message/.test(end.reason));
   assert.deepEqual(send('Stop',{stop_hook_active:true}),{});
 }
+// Claude Code may end its turn only after a notice really started one here.
+function claudeProof() {
+  const s=store('claude-proof'), chat=s.chat('chat.jsonl'), me={id:'x',project:nearestLinkedKey(s),cwd:s.cwd,role:'claude',session:'chat',started:0};
+  const typed=()=>promptStart(s.dir,{cwd:s.cwd,role:'claude',transcript:chat,env:{}},s.now()+1), sure=()=>s.as('claude','waiting').wakes_you===true;
+  const wakeUp=()=>{ s.as('codex','send',{body:'x'}); s.tick(hour); const text=claimWake(s.dir,{...me,started:s.now()},s.now()); s.as('claude','check'); return text; };
+  typed(); s.end('claude',chat);
+  assert(!sure());
+  assert(wakeUp()); assert(!sure(),'a notice alone proves nothing');
+  typed(); s.end('claude',chat);
+  assert(!sure(),'the user started that turn');
+  assert(wakeUp()); s.end('claude',chat);
+  assert(sure(),'the notice started a turn');
+  wake(s,false); assert(!sure(),'no background listener'); wake(s,true);
+  assert(wakeUp()); assert(!sure(),'the latest notice counts');
+}
+function nearestLinkedKey(s) { s.user('enable'); wake(s,true); return nearestLinked(s.dir,s.cwd).project; }
 function backgroundCovers() {
   const s=store('covers'), chat=s.chat('chat.jsonl');
   s.user('enable'); wake(s,true);
@@ -462,7 +478,7 @@ async function realProcess() {
 
 (async()=>{
   try {
-    linkedList(); localSettings(); scripted(); both.forEach(endings); both.forEach(prompts); both.forEach(events); backgroundCovers(); standby(); waking(); approvedRun(); both.forEach(started); both.forEach(wholeExchange);
+    linkedList(); localSettings(); scripted(); both.forEach(endings); both.forEach(prompts); both.forEach(events); claudeProof(); backgroundCovers(); standby(); waking(); approvedRun(); both.forEach(started); both.forEach(wholeExchange);
     await listening(); await raceForOne();
     await realProcess();
     console.log('Passed connected folder lookup, local settings, turn endings, standby choices, wake-ups, user messages, dashboard starts and real background listeners.');

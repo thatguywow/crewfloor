@@ -26,6 +26,7 @@ jobs:
           node --no-warnings tests/bridge.test.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node --no-warnings tests/bridge-turn.test.cjs
+          node --no-warnings tests/bridge-wake.test.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tests/turn-end.ps1
           ./tests/bridge.ps1
@@ -74,6 +75,6 @@ jobs:
       - name: Check notes, inbox, bridge and background listening
         shell: bash
         run: |
-          for name in memory peer bridge bridge-turn setup office; do
+          for name in memory peer bridge bridge-turn bridge-wake setup office; do
             node --no-warnings "tests/$name.test.cjs"
           done

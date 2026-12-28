@@ -112,9 +112,9 @@ const connectNote='Connect adds one entry to .mcp.json, .codex/config.toml and .
 const connectDone='Connected. Restart open Codex and Claude Code sessions in this folder once.';
 const wakeNote='This project was connected before idle agents could be woken. Update it once, and Claude Code hears the other agent even after its turn has ended.';
 const standbyText={shared:'During shared work',always:'Whenever Claude Code is around',off:'Never'};
-const standbyNote={shared:'Codex goes back to listening by itself while you share work, and stays free for you otherwise.',
-  always:'Codex listens after every turn while Claude Code is around. To give it something else, press Stop in Codex first, or it may read your message only when the wait ends.',
-  off:'Codex still reads what is waiting when its turn ends, but does not keep listening.'};
+const standbyNote={shared:'Crewfloor wakes Codex when something arrives. An older Codex version listens by itself instead while you share work.',
+  always:'Crewfloor wakes Codex when something arrives. An older Codex version listens instead after every turn while Claude Code is around. To give it something else then, press Stop in Codex first, or it may read your message only when the wait ends.',
+  off:'Codex still reads what is waiting when its turn ends, but is not woken and does not keep listening.'};
 // Where a new task goes first, and whether anyone has to do something for it to move.
 function startedText(r) {
   const who=providerName(r.worker);

@@ -8,7 +8,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
-const {pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,standbyRecords,standbyLive,autoTables,options,nearestLinked}=require('./bridge.cjs');
+const {pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,wakeProven,standbyRecords,standbyLive,autoTables,options,nearestLinked}=require('./bridge.cjs');
 
 const hour=3600000;
 // Unattended exchanges stop here. The user can still continue either agent by hand.
@@ -37,6 +37,16 @@ function interactive(role,transcript,env=process.env) {
 }
 const usedBridge=transcript=>/mcp__crewfloor__|"crewfloor"/.test(readPart(transcript,'end',4*1048576));
 
+// Remember which session this is, and whether waking it works. Codex names the transcript after the chat's ID.
+function noteThread(db,project,role,transcript,now) {
+  const file=String(transcript||'').replaceAll('\\','/'), session=path.posix.basename(file,'.jsonl');
+  const thread=role==='claude'?/^[\w.-]{1,200}$/.exec(session)?.[0]:/^rollout-.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(session)?.[1];
+  if (!thread) return null;
+  const home=/^(.+)\/sessions\/\d+\/\d+\/\d+\/[^/]+$/.exec(file)?.[1]??'';
+  db.prepare('DELETE FROM threads WHERE at<?').run(now-30*24*hour);
+  db.prepare('INSERT INTO threads(thread,role,project,session,home,at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET project=excluded.project,session=excluded.session,home=excluded.home,at=excluded.at').run(thread,role,project,session,home,now);
+  return thread;
+}
 const nudged=(db,project,role,item)=>!!db.prepare('SELECT 1 FROM nudges WHERE project=? AND role=? AND item=?').get(project,role,item);
 const under=(db,project,role,kind,now)=>db.prepare("SELECT count(*) AS n FROM nudges WHERE project=? AND role=? AND kind=? AND at>? AND item LIKE '#%'").get(project,role,kind,now-hour).n<caps[kind];
 // The numbered row counts this notice toward its hourly limit.
@@ -68,10 +78,13 @@ function turnEnd(dir,q,now=Date.now()) {
     if (!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project.project)?.enabled) return {};
     db.exec(autoTables);
     db.prepare('DELETE FROM nudges WHERE at<?').run(now-30*24*hour);
+    const session=noteThread(db,project.project,role,q.transcript,now);
+    // A notice came, the user typed nothing, and a turn ended. So the notice started it.
+    if (role==='claude' && session) db.prepare('UPDATE threads SET woke=? WHERE thread=? AND nudged>woke').run(now,session);
     const id=project.project, peer=other(role), say=text=>({reason:`${automatic} ${text}`});
     const tasks=db.prepare('SELECT * FROM tasks WHERE project=?').all(id).filter(t=>!finished.includes(t.state));
     // Another session of this provider is already listening, so it takes what comes.
-    const covered=!!listeners(db,id,now)[role];
+    const covered=!!openListeners(db,id,now)[role];
     if (!wakes && !covered && under(db,id,role,'told',now)) {
       const fresh=untold(db,id,role,waiting);
       if (fresh.messages.length+fresh.tasks.length) {
@@ -85,7 +98,8 @@ function turnEnd(dir,q,now=Date.now()) {
         return say('You accepted a shared task here and have not submitted it. If the work is finished, call the crewfloor submit_task tool. If you need the user, or another session has this task, just end your turn.');
       }
     }
-    if (wakes || covered || !under(db,id,role,'standby',now)) return {};
+    // A Codex chat that can be woken ends its turn. The user can type in it, and it costs nothing until something arrives.
+    if (wakes || covered || (role==='codex' && wakeProven(db)) || !under(db,id,role,'standby',now)) return {};
     const handed=joined && tasks.find(t=>turn(t)===peer && !nudged(db,id,role,`await:${t.id}:${t.revision}`));
     if (handed) {
       mark(db,id,role,'standby',[`await:${handed.id}:${handed.revision}`,'standby'],now);
@@ -116,11 +130,15 @@ function promptStart(dir,q,now=Date.now()) {
   return transact(dir,false,db=>{
     if (!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project.project)?.enabled) return {};
     db.exec(autoTables);
-    const id=project.project, known=`session:${session}`;
+    const id=project.project, known=`session:${session}`, thread=noteThread(db,id,role,q.transcript,now);
     const fresh=Object.fromEntries(Object.entries(waiting).map(([kind,list])=>[kind,list.filter(item=>!nudged(db,id,role,'prompt:'+item))]));
     const first=!nudged(db,id,role,known), items=[...fresh.messages,...fresh.tasks];
+    if (q.auto && thread) db.prepare('UPDATE threads SET woke=? WHERE thread=?').run(now,thread);
+    // The user came first, so what follows says nothing about the notice.
+    else if (role==='claude' && thread) db.prepare('UPDATE threads SET nudged=woke WHERE thread=? AND nudged>woke').run(thread);
     if (!first && !items.length) return {};
     mark(db,id,role,'prompt',[known,...items.map(item=>'prompt:'+item)],now);
+    if (q.auto) return {}; // The prompt is Crewfloor's own notice, which says all of this.
     const peer=role==='codex'?'Claude Code':'Codex';
     return {context:[automatic,
       first && `This project is connected to ${peer} through the crewfloor tools. When the user wants shared work, use them to hand it over or answer. The user never has to carry messages.`,
@@ -141,6 +159,7 @@ function claimWake(dir,me,now=Date.now()) {
     if (waitRow(db,me.project,now)[me.role] || (seen>me.started+5000 && now-seen<busyFor) || !under(db,me.project,me.role,'wake',now)) return null;
     const fresh=untold(db,me.project,me.role,waiting);
     if (!fresh.messages.length && !fresh.tasks.length) return null;
+    if (me.session) db.prepare('UPDATE threads SET nudged=? WHERE thread=?').run(now,me.session);
     return `${automatic} ${waitingText(claimItems(db,me.project,me.role,'wake',fresh,now))} Read it with the crewfloor check tool and handle it now. Your normal approval rules apply. When you finish, end your turn. Crewfloor keeps listening for you.`;
   });
 }
@@ -220,13 +239,15 @@ function listen(dir,input,{times=timing,alive=()=>true,signal}={}) {
 function hook(dir,role,event,env=process.env,now=Date.now()) {
   const name=event.hook_event_name;
   if (!['codex','claude'].includes(role) || event.agent_id) return {};
-  const q={role,cwd:event.cwd,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,env};
+  const q={role,cwd:event.cwd,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,auto:String(event.prompt??'').startsWith(automatic),env};
   if (name==='Stop') { const {reason}=turnEnd(dir,q,now); return reason?{decision:'block',reason}:{}; }
   if (name==='UserPromptSubmit') { const {context}=promptStart(dir,q,now); return context?{hookSpecificOutput:{hookEventName:name,additionalContext:context}}:{}; }
   return {};
 }
 
-module.exports={turnEnd,promptStart,hook,claimWake,listen,interactive,caps};
+module.exports={turnEnd,promptStart,hook,claimWake,listen,interactive,caps,
+  // Shared with bridge-wake.cjs.
+  under,untold,claimItems,automatic,waitingText};
 if (require.main===module) {
   const dir=path.join(require('node:os').homedir(),'.agent-office');
   const quit=()=>process.exit(0); // A problem here must never disturb the provider.

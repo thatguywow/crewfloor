@@ -159,8 +159,29 @@ function standbyRecords(dir,project,role) {
     catch { return []; }
   });
 }
-// Who hears the other agent right now: an open wait call or a background listener.
+// Sessions that worked in a connected project, as their hooks reported them. The state comes from the event file of each one.
+// nudged: when a notice was last sent to wake the session. woke: when it was seen to act on one, without a prompt from the user.
+const threadLasts=8*3600000;
+function idleCodex(db,project,now) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='threads'").get()) return null;
+  const chat=db.prepare("SELECT * FROM threads WHERE role='codex' AND project=? AND at>? ORDER BY at DESC LIMIT 1").get(project,now-threadLasts);
+  if (!chat || fs.existsSync(path.join(db.dir,chat.session+'.fire'))) return null;
+  // Anything but a finished turn counts as busy. After Esc, only the user continues the chat.
+  try { return fs.readFileSync(path.join(db.dir,chat.session+'.event'),'utf8').trim()==='Stop'?chat:null; } catch { return null; }
+}
+// Only evidence counts: the last notice that was sent had an effect.
+function wakeProven(db,role='codex') {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='threads'").get()) return false;
+  const last=db.prepare('SELECT nudged,woke FROM threads WHERE role=? AND nudged>0 ORDER BY nudged DESC LIMIT 1').get(role);
+  return !!last && last.woke>=last.nudged;
+}
+// Who hears the other agent right now: an open wait call, a background listener or an idle Codex chat that can be woken.
 function listeners(db,project,now) {
+  const until=openListeners(db,project,now);
+  if (!until.codex && options(db,project).standby!=='off' && wakeProven(db) && idleCodex(db,project,now)) until.codex=now+standbyLasts;
+  return until;
+}
+function openListeners(db,project,now) {
   const until=waitRow(db,project,now);
   for (const r of standbyRecords(db.dir,project)) if (roles.includes(r.role) && standbyLive(r,now)) until[r.role]=Math.max(until[r.role]??0,r.at+standbyLasts);
   return until;
@@ -170,7 +191,9 @@ const seenAt=(db,project,role)=>db.prepare('SELECT at FROM seen WHERE project=? 
 // When Codex should listen between turns: during shared work, always while the other agent is around, or never.
 const standbyModes=['shared','always','off'];
 const autoTables=`CREATE TABLE IF NOT EXISTS options (project TEXT PRIMARY KEY, standby TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS nudges (project TEXT NOT NULL, role TEXT NOT NULL, item TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(project,role,item)) STRICT;`;
+CREATE TABLE IF NOT EXISTS nudges (project TEXT NOT NULL, role TEXT NOT NULL, item TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(project,role,item)) STRICT;
+CREATE TABLE IF NOT EXISTS threads (thread TEXT PRIMARY KEY, role TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, home TEXT NOT NULL,
+  at INTEGER NOT NULL, nudged INTEGER NOT NULL DEFAULT 0, woke INTEGER NOT NULL DEFAULT 0) STRICT;`;
 function options(db,project) {
   const known=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='options'").get() && db.prepare('SELECT standby FROM options WHERE project=?').get(project)?.standby;
   return {standby:standbyModes.includes(known)?known:'shared'};
@@ -236,7 +259,7 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
   need(enabled,'The user has not turned on the agent bridge for this project. Ask them to choose Projects, Bridge, then Connect in Crewfloor.');
 
   if (op==='send') return exchange(dir,cwd,role,'post',q.body,now);
-  if (op==='waiting') return {waiting:pending(dir,cwd,project,role,now,false),peer_listening:!!transact(dir,false,db=>listeners(db,project,now))[other(role)]};
+  if (op==='waiting') return {waiting:pending(dir,cwd,project,role,now,false),...transact(dir,false,db=>({peer_listening:!!listeners(db,project,now)[other(role)],...(role==='codex'?options(db,project).standby!=='off':linked(dir).find(p=>p.project===project)?.wake) && wakeProven(db,role)?{wakes_you:true}:{}}))};
   if (op==='listen') {
     transact(dir,false,db=>{
       db.exec(listeningTable);
@@ -536,7 +559,7 @@ function setup(role,cwd,script) {
 
 module.exports={agent,office,setup,safe,limits,BridgeError,
   // Shared with bridge-turn.cjs. Not reachable through the agent tools.
-  pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
+  pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,idleCodex,wakeProven,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
 if (require.main===module) {
   const [op,role]=process.argv.slice(2);
   try {
@@ -551,6 +574,7 @@ if (require.main===module) {
       need(!process.env.CREWFLOOR_RUN,'Only the dashboard can manage runs.');
       const {dir,request}=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF+/,''));
       process.stdout.write(JSON.stringify({ok:true,...office(dir,request)}));
+      if (request.op==='start') require('./bridge-wake.cjs').wakeSoon(dir,request.cwd);
     } else need(false,'Run bridge.cjs connect, disconnect, setup codex or setup claude from the project folder.');
   } catch (error) {
     if (op!=='--office') process.exitCode=1;
