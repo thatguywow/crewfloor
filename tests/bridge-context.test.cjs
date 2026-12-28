@@ -32,6 +32,14 @@ function edits() {
   noteEdits(dir,'old','codex',[file('old.js')],now-5*hour);
   fs.appendFileSync(path.join(dir,'two.edits'),'broken\n{"at":1}\n{"at":"x","role":"codex","file":"y"}\nnull\n');
   assert.deepEqual(seen(),[['codex','a.js'],['codex','src/b.js'],['claude','a.js']],'only this project, only recent, latest first');
+  // The same project reached through a link, with a file that is gone by now. Windows needs no link support here.
+  if (process.platform!=='win32') {
+    fs.mkdirSync(path.join(cwd,'real')); fs.symlinkSync(cwd,path.join(tmp,'link'));
+    noteEdits(dir,'three','codex',[path.join(tmp,'link','real','gone.js'),path.join(tmp,'link','no folder','x.js')],now-20);
+    assert.deepEqual(seen().filter(([,f])=>/gone|x\.js/.test(f)).map(([,f])=>f).sort(),['no folder/x.js','real/gone.js']);
+    assert.equal(recentEdits(dir,path.join(tmp,'link'),now).length,recentEdits(dir,cwd,now).length);
+    fs.rmSync(path.join(dir,'three.edits')); fs.rmSync(path.join(cwd,'real'),{recursive:true});
+  }
   // A long session keeps its file small and its latest edits.
   for (let i=0;i<60;i++) noteEdits(dir,'long','claude',Array.from({length:50},(_,n)=>file(`deep/${'x'.repeat(80)}/${i}-${n}.js`)),now-3000);
   noteEdits(dir,'long','claude',[file('last.js')],now-10);
@@ -65,6 +73,15 @@ function story() {
   assert.equal(got.git.recent_commits.length,1); assert(got.git.recent_commits[0].startsWith(first+' ') && got.git.recent_commits[0].endsWith(': one'));
   assert(got.git.uncommitted.includes('a.js') && got.git.uncommitted.some(f=>f.includes('näme.txt')));
   assert.deepEqual(got.open_tasks.map(t=>[t.title,t.waiting_for]),[['Still open','codex']]);
+  fs.writeFileSync(path.join(cwd,'two words.txt'),'x');
+  assert(as('claude','catchup').git.uncommitted.includes('two words.txt'),'no quotes around a name with spaces');
+  fs.rmSync(path.join(cwd,'two words.txt'));
+  // A broken index makes status fail while the commit is still readable.
+  const index=path.join(cwd,'.git','index'), saved=fs.readFileSync(index);
+  fs.writeFileSync(index,'broken');
+  const failed=as('claude','catchup').git;
+  fs.writeFileSync(index,saved);
+  assert.deepEqual([failed.commit,failed.uncommitted,failed.uncommitted_count],[first,'unknown',undefined],'a failure is not reported as no changes');
   assert.equal(got.decided[0].at_commit,first); assert.equal(got.decided[0].review,'Checked'); assert(got.decided[0].result.length<410);
   assert.deepEqual(got.recent_edits.map(e=>[e.file,e.agent]),[['a.js','codex']]);
   assert.deepEqual(got.notes.map(n=>n.id),[note]); assert(!JSON.stringify(got).includes('Use tabs'));

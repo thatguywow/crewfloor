@@ -33,6 +33,21 @@ function readTail(file) {
     return buffer.toString('utf8');
   } finally { fs.closeSync(fd); }
 }
+const windows=process.platform==='win32';
+// The path of a file below the project, or null. On Mac and Linux the project may be reached through a link, and the
+// file may be gone by now. So follow links in its nearest existing folder, but never a link that is the file itself.
+function inside(file,project) {
+  try {
+    let key=projectKey(file);
+    if (!windows) {
+      let folder=path.dirname(path.normalize(file));
+      while (!fs.existsSync(folder)) folder=path.dirname(folder);
+      key=path.join(projectKey(folder),path.relative(folder,path.normalize(file)));
+    }
+    if (key===project || !within(key,project)) return null;
+    return (windows?path.normalize(file):key).slice(project.length+1).replaceAll('\\',windows?'/':'\\');
+  } catch { return null; }
+}
 // Latest change of each file in this project, newest first.
 function recentEdits(dir,cwd,now=Date.now()) {
   const project=projectKey(cwd), latest=new Map();
@@ -45,10 +60,8 @@ function recentEdits(dir,cwd,now=Date.now()) {
       for (const line of readTail(file).split('\n')) {
         let edit; try { edit=JSON.parse(line.replace(/^\uFEFF/,'')); } catch { continue; } // The first line may be cut.
         if (!Number.isSafeInteger(edit?.at) || now-edit.at>editsLast || !['codex','claude'].includes(edit.role) || typeof edit.file!=='string') continue;
-        let key; try { key=projectKey(edit.file); } catch { continue; }
-        if (key===project || !within(key,project)) continue;
-        const id=edit.role+key;
-        if (!(latest.get(id)?.at>=edit.at)) latest.set(id,{file:edit.file.slice(project.length+1).replaceAll('\\','/').slice(0,300),agent:edit.role,at:edit.at});
+        const name=inside(edit.file,project), id=edit.role+':'+(windows?name?.toLowerCase():name);
+        if (name && !(latest.get(id)?.at>=edit.at)) latest.set(id,{file:name.slice(0,300),agent:edit.role,at:edit.at});
       }
     } catch {}
   }
@@ -64,8 +77,10 @@ function gitState(cwd) {
   if (!commit) return {};
   // Reading must not take the index lock that a working agent may need, or start a file watcher.
   const status=git(cwd,'--no-optional-locks','-c','core.fsmonitor=false','-c','core.quotepath=false','status','--porcelain','--untracked-files=normal','--','.');
-  const files=(status??'').split('\n').filter(Boolean).map(line=>line.replace(/^\s*\S+\s+/,'').slice(0,300));
+  const files=(status??'').split('\n').filter(Boolean).map(line=>line.replace(/^\s*\S+\s+/,'').replace(/^"(.*)"$/,'$1').slice(0,300));
   const log=git(cwd,'log','-5','--no-show-signature','--format=%h %cr: %s')??'';
-  return {branch:git(cwd,'rev-parse','--abbrev-ref','HEAD'),commit,recent_commits:log.split('\n').filter(Boolean).map(line=>line.slice(0,160)),uncommitted:files.slice(0,30),uncommitted_count:files.length};
+  return {branch:git(cwd,'rev-parse','--abbrev-ref','HEAD'),commit,recent_commits:log.split('\n').filter(Boolean).map(line=>line.slice(0,160)),
+    // Git can fail or take too long in a large project. That is not the same as no changes.
+    ...status===null?{uncommitted:'unknown'}:{uncommitted:files.slice(0,30),uncommitted_count:files.length}};
 }
 module.exports={editedPaths,noteEdits,recentEdits,savedNotes,commitOf,gitState,editTools};
