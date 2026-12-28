@@ -43,7 +43,7 @@ async function startOffice() {
 }
 
 
-let th = 'mission', agents = [], projects = [], activity = [], rules = [], clis = {claude:true,codex:true}, cliStatus = {}, lastHook = null;
+let th = 'mission', agents = [], projects = [], activity = [], rules = [], clis = {claude:true,codex:true}, cliStatus = {}, openCode = false, lastHook = null;
 // The page published on the web has no server behind it, so it only ever shows the demo.
 const REPO='https://github.com/thatguywow/crewfloor';
 const HOSTED=!['127.0.0.1','localhost','[::1]',''].includes(location.hostname);

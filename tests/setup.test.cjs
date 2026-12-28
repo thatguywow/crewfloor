@@ -6,7 +6,7 @@ const assert=require('node:assert/strict');
 const code=fs.readFileSync(require.resolve('../ui/setup.js'),'utf8');
 const pure=code.slice(0,code.indexOf('function showSetup'));
 const {setupSteps,setupState,setupHtml,setupFolders}=vm.runInNewContext(
-  "const providerName=s=>s==='codex'?'Codex':'Claude Code',esc=s=>String(s??'').replace(/[&<>\"]/g,c=>'&#'+c.charCodeAt(0)+';'),connectNote='CONNECT NOTE';"+pure+'\n({setupSteps,setupState,setupHtml,setupFolders})');
+  "const providerName=s=>({codex:'Codex',opencode:'OpenCode'})[s]||'Claude Code',esc=s=>String(s??'').replace(/[&<>\"]/g,c=>'&#'+c.charCodeAt(0)+';'),connectNote='CONNECT NOTE';"+pure+'\n({setupSteps,setupState,setupHtml,setupFolders})');
 
 const both=['codex','claude'], label={codex:'Codex',claude:'Claude Code'}, other=p=>p==='codex'?'claude':'codex';
 const now=Date.parse('2026-12-27T12:00:00Z'), old=now-3600000;
@@ -89,7 +89,7 @@ assert(stray.title==='Ready' && stray.text.includes('This project has a Crewfloo
 assert.equal(page(state({project:project({...unlinked,configured:{codex:true,claude:true}},{entry:true})})).body,'Connect Codex and Claude Code in this project.');
 
 // The user connected this project. Now each missing piece is named, and nothing passes without evidence.
-assert.equal(page(joined()).body,'Both agents are connected in this project. Give them something to do together in Bridge, or tell either one what you want and who should lead.');
+assert.equal(page(joined()).body,'Both agents are connected in this project. Give them something to do together in Bridge, or tell one of them what you want and who should lead.');
 assert.match(page(joined()).text,/Codex has used the connection\. Last .*Claude Code has used the connection\. Last /);
 assert.match(page(joined({listening:{claude:true}})).text,/Claude Code is listening/);
 // A project connected by an earlier version works, with one optional click to bring it up to date.
@@ -102,7 +102,7 @@ for (const p of both) {
   const o=other(p), restart=p==='codex'?/^Restart Codex .*trust the project/:/^Restart Claude Code .*allow the crewfloor server/;
   for (const listening of [{},{[p]:true},{[o]:true}]) expect(joined({configured:{[o]:true},listening}),'Next step',/^Connect Codex and Claude Code/,new RegExp(`${label[p]} is not set up in this project`));
   // Two agents that are listening prove more than the files do, but only while sharing is on.
-  assert.match(page(joined({configured:{[o]:true},listening:{codex:true,claude:true}})).text,/fine while both agents are listening/);
+  assert.match(page(joined({configured:{[o]:true},listening:{codex:true,claude:true}})).text,/fine while the agents are listening/);
   expect(joined({enabled:false,configured:{[o]:true},listening:{codex:true,claude:true}}),'Next step',/^Connect Codex and Claude Code/);
   for (const listening of [{},{[o]:true}]) expect(joined({listening,seen:{[o]:old}}),'Next step',restart,new RegExp(`${label[p]} has not used the connection yet`));
   assert.equal(page(joined({listening:{[p]:true},seen:{[o]:old}})).title,'Ready');
@@ -113,7 +113,7 @@ for (const p of both) {
   }
 }
 // A quiet way out, shown only where Bridge can disconnect and only while something is wrong.
-const wayOut=s=>/No longer using both\? You can disconnect them in Bridge/.test(page(s).text);
+const wayOut=s=>/No longer using them together\? You can disconnect them in Bridge/.test(page(s).text);
 assert(wayOut(joined({seen:{codex:old}})) && wayOut(joined({enabled:true,configured:{}, listening:{}})));
 assert(!wayOut(joined()) && !wayOut(joined({enabled:false})) && !wayOut(state()));
 
@@ -155,6 +155,18 @@ for (const p of both) for (const make of [more=>state({[other(p)]:absent,[p]:pro
   assert.equal(new Set(launch).size,4);
   assert.equal(launch[0],`You start ${label[p]} yourself. To let Crewfloor start it, install its command-line version`);
   assert.match(launch[2],/rejected\. Sign in/);
+}
+
+// A third agent counts like the others once it is part of the project, and its absence elsewhere is never mentioned.
+{
+  const crew=['codex','claude','opencode'], configured={codex:true,claude:true,opencode:true,wake:true}, seen={codex:old,claude:old,opencode:old};
+  const three=(b={})=>state({project:project(linked({crew,configured,seen,...b}),{entry:true})});
+  assert(view(three()).ready); assert.match(text(three()),/All agents are connected in this project/); assert.match(text(three()),/Connection between Codex, Claude Code and OpenCode/);
+  assert.match(text(three({seen:{codex:old,claude:old}})),/Restart OpenCode in this project/); assert(!view(three({seen:{codex:old,claude:old}})).ready);
+  assert.match(text(three({configured:{...configured,opencode:false}})),/OpenCode is not set up in this project/);
+  const pair=state({codex:absent,project:project(linked({crew:['claude','opencode'],configured:{...configured,codex:false},seen:{claude:old,opencode:old}}),{entry:true})});
+  assert(view(pair).ready); assert.match(text(pair),/Both agents are connected/);
+  assert(!/OpenCode/.test(text(joined())));
 }
 
 // Text from the PC is escaped wherever it appears.

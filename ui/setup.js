@@ -2,10 +2,12 @@
 // It reports evidence only. Unknown stays unknown, and checking changes nothing.
 // One provider is enough. Connecting two is a separate choice, so it only counts after the user made it.
 const setupProviders=['codex','claude'];
-const setupNames=list=>list.map(providerName).join(' and ');
+const setupNames=list=>list.map(providerName).join(', ').replace(/, ([^,]*)$/,' and $1');
+// The agents of the chosen project. OpenCode can be one of them, but this page checks only the first two on this PC.
+const setupCrew=b=>b?.crew?.length?b.crew:setupProviders;
 // The user chose to connect if sharing is on or the project files hold the entry that this PC writes. Any other entry may
 // come from a teammate. It counts only while the connection cannot be read, and only if there are two agents to connect.
-const setupChosen=s=>{ const b=s.project?.bridge; return !!(b?b.enabled||b.configured.codex||b.configured.claude:s.project?.entry && setupProviders.every(p=>s[p].ran)); };
+const setupChosen=s=>{ const b=s.project?.bridge; return !!(b?b.enabled||b.configured.codex||b.configured.claude||b.configured.opencode:s.project?.entry && setupProviders.every(p=>s[p].ran)); };
 
 // Pure, so the order and wording can be tested without a browser.
 // Required steps come first, in the order a user meets them. Optional ones never block readiness.
@@ -14,6 +16,7 @@ function setupSteps(s) {
   const steps=[], add=(part,state,text,more={})=>steps.push({part,state,text,...more});
   const optional=true, again={action:'again',label:'Check again'};
   const n=s.node, b=s.project?.bridge, chosen=setupChosen(s);
+  const crew=setupCrew(b), all=crew.length>2?'All agents':'Both agents';
   const ran=setupProviders.filter(p=>s[p].ran), folders=setupProviders.filter(p=>s[p].folder);
 
   if (!ran.length) add('pc','todo',`No session was found on this PC yet${folders.length?`. There is only a settings folder for ${setupNames(folders)}`:''}`,
@@ -35,31 +38,31 @@ function setupSteps(s) {
     else add('bridge','unknown','Node.js could not be checked',again);
     // The two apps start the bridge with the node on their own PATH. The saved PATH only predicts their next start,
     // so two agents that are listening now outrank it. They also outrank the check of the project files.
-    const working=b?.enabled && setupProviders.every(p=>b.listening[p]);
-    if (n.state==='ready' && n.clients==='unknown') add('bridge','unknown','The Node.js that Codex and Claude Code will use could not be checked',{optional:!!(b?.enabled && setupProviders.every(p=>b.listening[p]||b.seen[p])),...again});
+    const working=b?.enabled && crew.every(p=>b.listening[p]);
+    if (n.state==='ready' && n.clients==='unknown') add('bridge','unknown','The Node.js that Codex and Claude Code will use could not be checked',{optional:!!(b?.enabled && crew.every(p=>b.listening[p]||b.seen[p])),...again});
     else if (n.state==='ready' && n.clients!=='ready') {
       const [why,fix]=n.clients==='old'?['An older Node.js comes first on your PATH, and Codex and Claude Code will probably use it','Update or remove the older Node.js, then reopen Codex and Claude Code']
         :['Node.js was not found on your PATH, so Codex and Claude Code may not find it','Reinstall Node.js with the PATH option, then reopen Codex and Claude Code'];
       add('bridge',working?'info':'todo',working?`Works now, but may fail when you next open the apps. ${why}. ${fix}`:why,{optional:!!working,next:fix});
     }
-    const gone=setupProviders.filter(p=>b && !b.configured[p]);
+    const gone=crew.filter(p=>b && !b.configured[p]);
     if (!b) add('bridge','unknown',n.state==='ready'?`The connection could not be checked. ${s.project.problem||''}`.trim():'The connection can be checked once Node.js is ready',again);
     else if (!working && !(b.enabled && !gone.length)) {
       add('bridge','todo',gone.length?`${setupNames(gone)} ${gone.length>1?'are':'is'} not set up in this project`:'Sharing is off in this project',
-        {next:'Connect Codex and Claude Code in this project',action:'connect',label:'Connect'});
+        {next:`Connect ${setupNames(crew)} in this project`,action:'connect',label:'Connect'});
     } else {
-      if (gone.length) add('bridge','info','The project files differ from what Connect writes. That is fine while both agents are listening',{optional});
-      else add('bridge','done','Both agents are set up in this project');
+      if (gone.length) add('bridge','info','The project files differ from what Connect writes. That is fine while the agents are listening',{optional});
+      else add('bridge','done',`${all} are set up in this project`);
       // Starting a client is contact with the bridge. It proves that the connection works, not that the agent is open now.
-      for (const p of setupProviders) {
+      for (const p of crew) {
         const name=providerName(p), seen=b.seen[p];
         if (b.listening[p]) add('bridge','done',`${name} is listening`);
         else if (seen) add('bridge','done',`${name} has used the connection. Last ${setupTime(seen)}`);
-        else if (!s[p].ran) add('bridge','todo',`${name} has not run on this PC`,{next:`Open ${name}, sign in and start a session in this project`});
+        else if (s[p] && !s[p].ran) add('bridge','todo',`${name} has not run on this PC`,{next:`Open ${name}, sign in and start a session in this project`});
         else add('bridge','todo',`${name} has not used the connection yet`,
-          {next:p==='codex'?'Restart Codex in this project and trust the project if it asks':'Restart Claude Code in this project and allow the crewfloor server if it asks'});
+          {next:p==='codex'?'Restart Codex in this project and trust the project if it asks':p==='opencode'?'Restart OpenCode in this project':'Restart Claude Code in this project and allow the crewfloor server if it asks'});
       }
-      if (!gone.length && !b.configured.wake) add('bridge','info','Claude Code cannot hear the other agent after its turn ends, because this project was connected before that was possible',{optional,action:'connect',label:'Update this project'});
+      if (!gone.length && crew.includes('claude') && !b.configured.wake) add('bridge','info','Claude Code cannot hear the other agent after its turn ends, because this project was connected before that was possible',{optional,action:'connect',label:'Update this project'});
     }
   } else {
     // Some project is connected, so its state is not known until the user picks it.
@@ -105,16 +108,16 @@ function setupHtml(s) {
   const bridge=lines('bridge'), offer=lines('offer'), more=lines('more'), hooks=lines('hooks');
   // Only one <details>. A live redraw keeps just the first one open.
   return `<div class="review-item"><b>${ready?'Ready':next.title||(next.state==='unknown'?'Not confirmed':'Next step')}</b>
-      <p>${!ready?esc(end(next.next||next.text)):chosen?'Both agents are connected in this project. Give them something to do together in Bridge, or tell either one what you want and who should lead.'
+      <p>${!ready?esc(end(next.next||next.text)):chosen?`${setupCrew(s.project?.bridge).length>2?'All agents':'Both agents'} are connected in this project. Give them something to do together in Bridge, or tell one of them what you want and who should lead.`
         :`Your ${setupNames(ran)} sessions appear on the office floor by themselves. Open one to see it there.`}</p></div>
-    ${bridge?`<div class="review-item"><b>Connection between Codex and Claude Code</b>${bridge}
-      ${!ready && s.project?.bridge?.enabled?'<p class="fine">No longer using both? You can disconnect them in Bridge.</p>':''}</div>`:''}
+    ${bridge?`<div class="review-item"><b>Connection between ${setupNames(setupCrew(s.project?.bridge))}</b>${bridge}
+      ${!ready && s.project?.bridge?.enabled?'<p class="fine">No longer using them together? You can disconnect them in Bridge.</p>':''}</div>`:''}
     <div class="review-item"><b>This PC</b>${lines('pc')}
       ${steps.some(t=>t.part==='hooks' && t.state!=='done')?'<p class="fine">Hooks are optional. With them you see live activity, send messages to a session and answer approvals here.'+(chosen?' Codex also needs them to go on with shared work by itself.':'')+'</p>':''}${hooks}</div>
     ${offer?`<div class="review-item"><b>Connect Codex and Claude Code · optional</b>
       <p>Lets the two share tasks and messages in one project. Skip this if you use them separately.</p>${offer}</div>`:''}
     ${more?`<details class="review-item"><summary>More details · optional</summary>${more}</details>`:''}
-    <div class="review-actions">${s.project?.added?'<button data-act="remove">Remove folder</button>':''}${s.project && (chosen||ran.length===2)?'<button data-act="bridge">Open Bridge</button>':''}<button data-act="again">Check again</button></div>`;
+    <div class="review-actions">${s.project?.added?'<button data-act="remove">Remove folder</button>':''}${s.project && (chosen||ran.length===2||s.opencode)?'<button data-act="bridge">Open Bridge</button>':''}<button data-act="again">Check again</button></div>`;
 }
 
 // Only folders the user works in. The server also knows its own install folder, which is never a project to connect.

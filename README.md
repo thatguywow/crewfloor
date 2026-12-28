@@ -29,7 +29,7 @@ Running several Claude Code or Codex sessions means hunting through terminals to
 - **Start work safely.** Hire an agent into a project, or into its own Git worktree, with an optional time limit.
 - **Check work for free.** Local helpers look for merge markers and syntax errors without using any model tokens.
 - **Get a second opinion.** Ask a separate read-only reviewer to look at the changes with fresh eyes.
-- **Let two providers work together, if you want.** Connect Claude Code and Codex in a project, say who leads, and they pass tasks and reviews to each other. This is optional.
+- **Let two providers work together, if you want.** Connect Claude Code and Codex in a project, say who leads, and they pass tasks and reviews to each other. This is optional. OpenCode 2 can join as a third agent, which is new and has not been tried with the real program yet.
 
 Everything runs on your PC. Crewfloor listens only on `127.0.0.1` and sends its data nowhere. Agents you start or message use your own provider account as usual.
 

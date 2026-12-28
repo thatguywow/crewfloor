@@ -23,13 +23,10 @@ jobs:
       - name: Check the agent bridge with stand-in providers
         shell: powershell
         run: |
-          node --no-warnings tests/bridge.test.cjs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --no-warnings tests/bridge-context.test.cjs
-          node --no-warnings tests/bridge-turn.test.cjs
-          node --no-warnings tests/bridge-wake.test.cjs
-          node --no-warnings tests/plugin.test.cjs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($name in 'bridge','bridge-context','bridge-turn','bridge-wake','opencode','plugin') {
+            node --no-warnings "tests/$name.test.cjs"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           ./tests/turn-end.ps1
           ./tests/bridge.ps1
       - name: Check first setup from an empty profile
@@ -77,7 +74,7 @@ jobs:
       - name: Check notes, inbox, bridge and background listening
         shell: bash
         run: |
-          for name in memory peer bridge bridge-context bridge-turn bridge-wake plugin setup office; do
+          for name in memory peer bridge bridge-context bridge-turn bridge-wake opencode plugin setup office; do
             node --no-warnings "tests/$name.test.cjs" || failed="$failed $name"
           done
           if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi

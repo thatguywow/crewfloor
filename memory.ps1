@@ -1,5 +1,6 @@
 # Shared by project memory and the agent bridge. Script is a fixed name, never a request value.
-function Invoke-NodeWorker($script,$label,$q) {
+$workerLimit=2500 # Milliseconds. The dashboard waits for the answer.
+function Invoke-NodeWorker($script,$label,$q,$limit=$workerLimit) {
   $node=Find-Node
   if (!$node) { return @{ok=$false;message="$label requires Node 24 with SQLite support."} }
   $proc=[Diagnostics.Process]::new()
@@ -21,7 +22,7 @@ function Invoke-NodeWorker($script,$label,$q) {
     $errors=$proc.StandardError.ReadToEndAsync()
     $proc.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
     $proc.StandardInput.Close()
-    if (!$proc.WaitForExit(2500)) {
+    if (!$proc.WaitForExit($limit)) {
       try { $proc.Kill() } catch {}
       return @{ok=$false;message="$label timed out. Refresh before retrying."}
     }

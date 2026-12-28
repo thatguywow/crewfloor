@@ -41,6 +41,7 @@ Restart open sessions once. Use `disconnect` in the same way to stop.
 - When an agent finishes its turn and something is waiting, it handles that first.
 - An idle Claude Code session is woken by a small background process. An idle Codex chat gets a queued notice through Codex's own `codex queue` command (0.149 or later). Neither uses tokens while waiting.
 - One agent leads each task and the other does the work. The lead reviews the result.
+- OpenCode 2 can take part too, through a file in the project instead of this plugin. See [the guide](../docs/GUIDE.md#opencode-as-a-third-agent).
 
 ## Limits
 

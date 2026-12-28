@@ -193,7 +193,7 @@ That is all. Under **Projects → Bridge**, write what you want done, choose who
 
 After you connect a project, Setup shows what is left and confirms a step only when it has evidence. Starting Codex or Claude Code in the project counts, because each contacts the bridge when it opens. If you have several projects, choose one in Setup to check its connection. Settings alone never count as a working connection. Connecting is your permission for both agents to coordinate in that folder, so you do not repeat it in each chat. Nobody has to acknowledge messages, and it works the same whichever agent you talk to. The Bridge panel shows who is listening.
 
-Connect adds one entry to `.mcp.json`, `.codex/config.toml` and `.claude/settings.local.json` in the project. For Codex, the entry also allows a call to this server to stay open for 30 minutes. It keeps your other entries, saves a backup of an existing file and keeps new files out of Git on this PC. It never edits user-wide provider settings, trust or approval rules. Codex loads project settings only for a trusted project. **Disconnect** removes the entries. Use it if you stop working with one of the two. If you edited an entry, Crewfloor leaves it alone and tells you which one. A worktree counts as a separate project. Without the dashboard, run `node bridge.cjs connect` or `disconnect` in the project folder. In other projects, use the installed script at `%LOCALAPPDATA%\AgentOffice\bridge.cjs`.
+Connect adds one entry to `.mcp.json`, `.codex/config.toml` and `.claude/settings.local.json` in the project. If you choose OpenCode, it adds the file `.opencode/plugins/crewfloor.js`. For Codex, the entry also allows a call to this server to stay open for 30 minutes. It keeps your other entries, saves a backup of an existing file and keeps new files out of Git on this PC. It never edits user-wide provider settings, trust or approval rules. Codex loads project settings only for a trusted project. **Disconnect** removes the entries. To add or remove a single agent, open **Agents here** in the Bridge panel. If you edited an entry, Crewfloor leaves it alone and tells you which one. A worktree counts as a separate project. Without the dashboard, run `node bridge.cjs connect` or `disconnect` in the project folder. To choose the agents, name them, as in `connect claude opencode`. In other projects, use the installed script at `%LOCALAPPDATA%\AgentOffice\bridge.cjs`.
 
 A working session with Crewfloor hooks gets one short notice when something new is waiting for it, and reads it at the latest when its turn ends. The notice says that it is automatic and never includes text from the other agent. Sessions without hooks see waiting work the next time they use the bridge.
 
@@ -219,7 +219,7 @@ An agent can read your notes but never save, change or delete one. If you ask fo
 
 Crewfloor relies on a wake-up only after it has seen one work on your PC. Until then, and with older Codex versions, Codex goes back to listening during shared work. A chat that is closed gets the notice when you open it again. After you press Stop or Esc in Codex, Crewfloor leaves that chat alone until you write in it. At most one unread notice waits per chat.
 
-Both use your normal quota for the turns they take. Shared work means an open task, a task that changed in the last hour, or messages in both directions. A single note is not enough. Choose under **Projects → Bridge → Codex listens** whether Codex listens during shared work, whenever Claude Code is around, or never. With **Never** it is not woken either. While an older Codex listens it may not see what you type until the wait ends, so press **Stop** in Codex first. If you press Stop in either agent, it is not continued.
+Both use your normal quota for the turns they take. Shared work means an open task, a task that changed in the last hour, or messages in both directions. A single note is not enough. Choose under **Projects → Bridge → Codex listens** whether Codex listens during shared work, whenever another agent is around, or never. With **Never** it is not woken either. While an older Codex listens it may not see what you type until the wait ends, so press **Stop** in Codex first. If you press Stop in either agent, it is not continued.
 
 An automatic notice counts what is waiting. It never contains text from the other agent and grants no permission. To stop endless exchanges, Crewfloor wakes or continues each agent for new items at most 20 times an hour, and sends Codex back to listening at most 12 times an hour. Only sessions you opened yourself take part. The background process ends when you close the session, after eight hours, or when you disconnect. If you connected a project with version 2.8 or earlier, choose **Update this project** there once.
 
@@ -233,7 +233,7 @@ An automatic notice counts what is waiting. It never contains text from the othe
 | Ready for review | The worker called `submit_task` |
 | Approved | The lead called `review_task` |
 
-Each task has one lead, and the other provider is its worker. The lead can hand over the role, or you can switch it under **Projects → Bridge**. Every change needs the revision last read, so two sessions cannot both accept one task. A task can be returned four times before the agents must ask you.
+Each task has one lead and one worker. The lead can hand over the role, or you can switch it under **Projects → Bridge**. Every change needs the revision last read, so two sessions cannot both accept one task. A task can be returned four times before the agents must ask you.
 
 **Starting an agent that is not open.** This part needs the provider's standalone CLI. To let Crewfloor start the next provider, choose **Approve runs** on a task and set the number of runs, the minutes for each run and a Claude spending cap. Crewfloor then starts one provider at a time in that folder, only when the task waits for it, and once per turn. If an open session is listening, it gets the turn and nothing is started. An approval ends when its runs are used, after any failure or stopped run, when you turn the bridge off, or after 24 hours. Each project is limited to 12 runs in 24 hours. Codex has no spending option here, so only time and run limits apply to it.
 
@@ -243,6 +243,17 @@ Unattended runs keep the normal launch permissions. If your provider would ask b
 
 **Limits.** Tasks, reviews and waiting were used in both directions between the Claude Code and Codex desktop apps on one PC. Waking an idle Claude Code session was confirmed once in the desktop app (2.1.358), within two seconds. Waking an idle Codex chat, continuing Codex at the end of a turn, runs that Crewfloor starts by itself, sign-in and unattended tool permission were tested with stand-ins only. The role is a label, and any program running under your account could imitate it or edit the store. Text from the other agent is marked as unverified and grants no permission. Data is plain text in `~/.agent-office/bridge.sqlite`. Closed tasks are removed 30 days later, when the next task is created.
 
+### OpenCode as a third agent
+
+You can connect any two of Codex, Claude Code and OpenCode, or all three. Tick OpenCode under **Projects → Bridge** and choose **Connect**, then restart OpenCode in that folder. It needs OpenCode 2 (`@opencode/cli`). Version 1 cannot load the file.
+
+- OpenCode gets the same tools, hears what is waiting with your first prompt, and is woken while it is idle. After Esc or an error it is left alone until you write in it.
+- With three agents, every task and message names the one it is for. The third agent does not see it. If a name is missing, the sending agent is asked to choose.
+- The first time you add OpenCode anywhere, the task store changes to a new format. Your tasks are kept. An agent session that still runs an earlier Crewfloor version is then refused until you restart it. You cannot go back to that earlier version with the same store.
+- You cannot remove an agent that still has an open task.
+
+**Not there yet.** OpenCode sessions do not appear on the office floor, Crewfloor cannot start OpenCode by itself, and there are no approvals or messages from the dashboard for it. The connection follows the interface published for OpenCode 2.6.7 and was tested with a stand-in for it. Nobody has used it with the real program yet. OpenCode marks one of the functions it uses as experimental, so an update may change it.
+
 ### The connection as a plugin
 
 The connection also exists as a plugin that works without the Crewfloor app. It has the same tools, reads and wakes in the same way, and shares the same storage. It writes no files into your project. It needs Node.js 24. See [its own page](../plugin/README.md).
@@ -251,7 +262,7 @@ You can use both. It stays silent in sessions that the Crewfloor hooks already r
 
 ### Local models
 
-The connection joins one Codex and one Claude Code session, whatever model runs behind them. Codex with a local model (`codex --oss`), or Claude Code pointed at a local server, should therefore work without extra setup. This is not tested yet. Other local agents, such as OpenCode, cannot take part yet. See the [roadmap](../ROADMAP.md).
+The connection joins agents, whatever model runs behind them. OpenCode with a local model, Codex with `codex --oss`, or Claude Code pointed at a local server should therefore work without extra setup. This is not tested yet.
 
 ## Shared project memory
 
@@ -396,6 +407,7 @@ node --no-warnings tests/bridge.test.cjs
 node --no-warnings tests/bridge-context.test.cjs
 node --no-warnings tests/bridge-turn.test.cjs
 node --no-warnings tests/bridge-wake.test.cjs
+node --no-warnings tests/opencode.test.cjs
 node --no-warnings tests/plugin.test.cjs
 node tests/setup.test.cjs
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/claude-interop.ps1

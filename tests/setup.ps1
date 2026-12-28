@@ -31,6 +31,7 @@ try {
   $env:Path=Join-Path $env:SystemRoot 'System32'
   $before=Get-Files
   $s=Send 'setup'
+  Check (!$s.opencode) 'OpenCode is not claimed without its folders'
   Check ($s.ok -and $s.installed -and $s.node.state -eq 'missing' -and !$s.project) 'Missing Node is reported before anyone presses Connect'
   foreach ($p in 'claude','codex') { Check (!$s.$p.folder -and !$s.$p.ran -and $s.$p.hooks -eq 'missing' -and !$s.$p.signal -and $s.$p.launch -eq 'unavailable') "$p is reported as absent" }
   Check ((Get-Files) -eq $before) 'Checking writes nothing'
@@ -169,10 +170,24 @@ try {
   Check (!(Send 'setup' @{cwd=$project}).project.entry) 'Other servers and a commented line are not mistaken for a connection'
   [IO.File]::WriteAllText($mcp,$kept,$plain); Remove-Item $toml; Move-Item "$toml.away" $toml
   ${function:Get-NodeState}=$goodState
+  Write-Host '== A third agent'
+  $loader="$project\.opencode\plugins\crewfloor.js"
+  Check (!(Send 'bridge' @{op='connect';cwd=$project;agents=@('opencode')}).ok -and ![IO.File]::Exists($loader)) 'One agent alone is refused'
+  $r=Send 'bridge' @{op='connect';cwd=$project;agents=@('codex','claude','opencode')}
+  Check ($r.ok -and @($r.changed).Count -eq 1 -and [IO.File]::Exists($loader)) 'OpenCode is added without touching the other files'
+  $s=Send 'setup' @{cwd=$project}
+  Check ((@($s.project.bridge.crew) -join ',') -eq 'codex,claude,opencode' -and $s.project.bridge.configured.opencode) 'Setup sees all three'
+  Check ((Send 'bridge' @{op='list';cwd=$project}).crew.Count -eq 3 -and (Send 'bridge' @{op='setup';cwd=$project}).opencode -match 'crewfloor\(') 'So does the Bridge panel'
+  $r=Send 'bridge' @{op='start';cwd=$project;lead='claude';worker='opencode';brief='Fixture'}
+  Check ($r.ok -and $r.worker -eq 'opencode' -and !$r.heard) 'A task can be started for it'
+  $task=@((Send 'bridge' @{op='list';cwd=$project}).tasks)[0]
+  Check (!(Send 'bridge' @{op='connect';cwd=$project;agents=@('codex','claude')}).ok) 'It cannot leave with an open task'
+  Check ((Send 'bridge' @{op='cancel';cwd=$project;task=$task.id;revision=$task.revision}).ok -and (Send 'bridge' @{op='connect';cwd=$project;agents=@('claude','opencode')}).ok -and ![IO.File]::Exists($toml)) 'Codex can leave'
   $r=Send 'removeFolder' @{cwd=$project}
   Check (!$r.ok -and $r.message -match 'Disconnect') 'A connected folder must be disconnected first'
   $null=Send 'bridge' @{op='disconnect';cwd=$project}
   [IO.File]::WriteAllText("$project\mine.txt",'x')
+  Check (![IO.File]::Exists($loader) -and [IO.File]::Exists("$project\mine.txt")) 'Disconnecting removes the OpenCode file'
   Check (!(Send 'setup').linked) 'After disconnecting, none is reported'
   Check ((Send 'removeFolder' @{cwd=$project}).ok -and !(Test-AddedFolder $project) -and [IO.File]::Exists("$project\mine.txt")) 'Removing a folder leaves its files alone'
   Check (!(Send 'removeFolder' @{cwd='C:\fixture\39'}).ok) 'A project seen from a session cannot be removed this way'

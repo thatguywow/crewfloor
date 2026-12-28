@@ -47,7 +47,7 @@ for (const [jobStatus,kind,word,group] of [['Failed','wait','Failed',0],['Report
   assert.deepEqual([s.word,s.group],[word,group]);
 }
 // New work stays with the provider in use. A second one is never assumed.
-const prefer=(agents,projects,clis,cwd='C:\\a',source='')=>vm.runInNewContext('const demo=false,projectKey=a=>a.cwd;'+part('function preferredProvider','// Two unnamed sessions')+'\n({pick:preferredProvider(cwd,source),both:bothProviders()})',{agents,projects,clis,cwd,source,Set});
+const prefer=(agents,projects,clis,cwd='C:\\a',source='',openCode=false)=>vm.runInNewContext('const demo=false,projectKey=a=>a.cwd;'+part('function preferredProvider','// Two unnamed sessions')+'\n({pick:preferredProvider(cwd,source),both:bothProviders()})',{agents,projects,clis,cwd,source,openCode,Set});
 for (const [mine,other] of [['claude','codex'],['codex','claude']]) {
   const run={source:mine,cwd:'C:\\a',age:9}, none={}, two={claude:true,codex:true};
   assert.equal(prefer([run],[],two).pick,mine);
@@ -58,6 +58,8 @@ for (const [mine,other] of [['claude','codex'],['codex','claude']]) {
   assert.equal(prefer([run],[],{[other]:true}).pick,other,'only offer what can start');
   assert.equal(prefer([],[{source:'user',cwd:'C:\\a'}],{[mine]:true}).pick,mine,'an added folder has no provider');
   assert.equal(prefer([run],[{source:'user',cwd:'C:\\a'}],two).both,false);
+  assert.equal(prefer([run],[],two,'C:\\a','',true).both,true,'OpenCode is a second agent to connect');
+  assert.equal(prefer([],[],two,'C:\\a','',true).both,false,'OpenCode alone has nobody to connect to');
   assert.equal(prefer([run],[{source:other,cwd:'C:\\b'}],two).both,true);
 }
 // Offer only what the server accepts: a restart never for a session that may still be open, a pass only while it works.

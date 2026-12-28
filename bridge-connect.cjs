@@ -1,15 +1,22 @@
 'use strict';
-// Adds or removes the bridge entry in one project's own Codex and Claude Code files.
+// Adds or removes the bridge entry in one project's own Codex, Claude Code and OpenCode files.
 // Runs only for a user action. It never edits user-wide provider settings, trust or approval rules.
 const fs=require('node:fs');
 const path=require('node:path');
 const {spawnSync}=require('node:child_process');
+const {pathToFileURL}=require('node:url');
 
 const script=path.join(__dirname,'bridge-mcp.cjs');
-const files={claude:'.mcp.json',codex:path.join('.codex','config.toml'),wake:path.join('.claude','settings.local.json')};
+const files={claude:'.mcp.json',codex:path.join('.codex','config.toml'),wake:path.join('.claude','settings.local.json'),opencode:path.join('.opencode','plugins','crewfloor.js')};
 const suffix='.before-agent-office';
 const begin='# Crewfloor bridge start', end='# Crewfloor bridge end';
 const slashes=s=>process.platform==='win32'?s.replaceAll('\\','/'):s;
+
+// OpenCode loads this file by itself. It brings the tools and the listening, so OpenCode's own settings stay as they are.
+const opencodeFile=(cwd,file=path.join(__dirname,'bridge-opencode.mjs'))=>`// Written by Crewfloor. Disconnect in Crewfloor removes it.
+import {crewfloor} from ${JSON.stringify(pathToFileURL(file).href)};
+export default crewfloor(${JSON.stringify(cwd)});
+`;
 
 class ConnectError extends Error {}
 function need(ok,reason) { if (!ok) throw new ConnectError(reason); }
@@ -31,8 +38,8 @@ const wakeText=()=>JSON.stringify({hooks:{Stop:[{hooks:[wakeHook]}]}},null,2);
 function read(cwd,name) {
   const file=path.join(cwd,name);
   // A repository could contain links that lead a write somewhere else.
-  for (const part of [path.dirname(file),file]) {
-    if (part===cwd) continue;
+  const parts=name.split(path.sep).map((_,i,all)=>path.join(cwd,...all.slice(0,i+1)));
+  for (const part of parts) {
     const stat=fs.lstatSync(part,{throwIfNoEntry:false});
     need(!stat || !stat.isSymbolicLink(),`${name} is a link. Set up this project by hand.`);
     need(!stat || (part===file?stat.isFile():stat.isDirectory()),`${name} is not a normal file. Set up this project by hand.`);
@@ -96,6 +103,14 @@ function planWake(before,cwd,connecting,known) {
   return JSON.stringify(config,null,2)+'\n';
 }
 
+function planOpencode(before,cwd,connecting,known) {
+  const text=before?.replaceAll('\r\n','\n')??null;
+  if (text===null || !text.trim()) return connecting?opencodeFile(cwd):before;
+  if (connecting && text===opencodeFile(cwd)) return before;
+  need(text===opencodeFile(cwd) || (!!known && text===known),'.opencode/plugins/crewfloor.js was edited or belongs to something else. Change or remove it yourself first.');
+  return connecting?opencodeFile(cwd):null;
+}
+
 // Edit only our marked block, so the rest of the file keeps its comments and layout.
 function splitCodex(before) {
   const lines=(before??'').split('\n');
@@ -151,23 +166,27 @@ function keepLocal(cwd,names,notes) {
   fs.appendFileSync(file,`${now && !now.endsWith('\n')?'\n':''}${lines.join('\n')}\n`);
 }
 
-function change(cwd,connecting,known={}) {
+// Agents that are not in the list lose their entry, so changing the list later also cleans up.
+function change(cwd,known={},agents=[]) {
   need(fs.statSync(cwd,{throwIfNoEntry:false})?.isDirectory(),'Project folder not found.');
-  // Check both files before writing either one.
-  const plans=[['claude',planClaude],['codex',planCodex],['wake',planWake]].map(([role,plan])=>{
+  // Check every file before writing any.
+  const plans=[['claude',planClaude],['codex',planCodex],['wake',planWake,'claude'],['opencode',planOpencode]].map(([role,plan,agent=role])=>{
+    const connecting=agents.includes(agent);
     const before=read(cwd,files[role]);
     const after=plan(before,cwd,connecting,known[role]);
     // A file that holds only our own entry needs no backup.
-    return {name:files[role],before,after,backup:before!==null && after!==before && plan(before,cwd,false,known[role])!==null};
+    return {name:files[role],connecting,before,after,backup:before!==null && after!==before && plan(before,cwd,false,known[role])!==null};
   }).filter(p=>p.before!==p.after);
   const notes=[];
-  if (connecting) keepLocal(cwd,plans.flatMap(p=>p.backup?[p.name,p.name+suffix]:[p.name]),notes);
+  const added=plans.filter(p=>p.connecting);
+  if (added.length) keepLocal(cwd,added.flatMap(p=>p.backup?[p.name,p.name+suffix]:[p.name]),notes);
   for (const p of plans) write(cwd,p);
   return {changed:plans.map(p=>slashes(p.name)),notes};
 }
 // What connect writes, kept by the caller so a later version can recognize it.
-function written(cwd) {
-  return {claude:JSON.stringify(claudeEntry(cwd)),codex:codexEntry(cwd),wake:wakeHook.command};
+function written(cwd,agents) {
+  const all={claude:JSON.stringify(claudeEntry(cwd)),codex:codexEntry(cwd),wake:wakeHook.command,opencode:opencodeFile(cwd)};
+  return Object.fromEntries(Object.entries(all).filter(([name])=>agents.includes(name==='wake'?'claude':name)));
 }
 // Whether each project file has the current entry. This does not show that a client loaded or approved it.
 function configured(cwd) {
@@ -175,7 +194,8 @@ function configured(cwd) {
   return {
     claude:check(()=>{ const before=read(cwd,files.claude); return before!==null && planClaude(before,cwd,true)===before; }),
     codex:check(()=>{ const before=read(cwd,files.codex); return before!==null && planCodex(before,cwd,true)===before; }),
-    // Optional. Without it both agents still work, but an idle Claude Code session is not woken.
+    opencode:check(()=>{ const before=read(cwd,files.opencode); return !!before && planOpencode(before,cwd,true)===before; }),
+    // Optional. Without it the agents still work, but an idle Claude Code session is not woken.
     wake:check(()=>{ const before=read(cwd,files.wake); return wakeSafe && before!==null && planWake(before,cwd,true)===before; })
   };
 }
@@ -187,4 +207,4 @@ function present(cwd) {
   return {claude:!!json(files.claude)?.mcpServers?.crewfloor,codex:/^\s*\[mcp_servers\.crewfloor\]/m.test(text(files.codex)),
     wake:[json(files.wake)?.hooks?.Stop].flat().flatMap(g=>g?.hooks??[]).some(h=>h?.asyncRewake===true && /[\\/]bridge-turn\.cjs" listen$/.test(h.command))};
 }
-module.exports={git,present,connect:(cwd,known)=>change(cwd,true,known),disconnect:(cwd,known)=>change(cwd,false,known),written,configured,claudeEntry,codexEntry,codexBlock,wakeText,ConnectError};
+module.exports={git,present,connect:(cwd,known,agents=['codex','claude'])=>change(cwd,known,agents),disconnect:(cwd,known)=>change(cwd,known),written,configured,claudeEntry,codexEntry,codexBlock,opencodeFile,wakeText,ConnectError};

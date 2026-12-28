@@ -4,7 +4,7 @@ const reviewed=new Set(), demoPasses=new Map();
 const dialog=$('#reviewDialog');
 const sessionById=id=>agents.find(a=>a.id===id);
 const reviewKey=a=>JSON.stringify([a.id,a.revision,a.kind,a.lastError]);
-const providerName=src=>src==='local'?'Local':src==='codex'?'Codex':'Claude Code';
+const providerName=src=>src==='local'?'Local':src==='codex'?'Codex':src==='opencode'?'OpenCode':'Claude Code';
 const openReview=()=>$('[data-tab="review"]').click();
 function showPanel(title,html) {
   if (sharing) return;
@@ -178,7 +178,7 @@ function preferredProvider(cwd,source='') {
   const order=[source,...latest(agents.filter(a=>projectKey(a)===projectKey({cwd}))),...latest(agents),...projects.map(p=>p.source)].filter(known);
   return order.find(s=>demo||clis[s])||['claude','codex'].find(s=>clis[s])||order[0]||'claude';
 }
-const bothProviders=()=>new Set([...agents,...projects].map(a=>a.source).filter(s=>s==='codex'||s==='claude')).size===2;
+const bothProviders=()=>new Set([...agents,...projects].map(a=>a.source).filter(s=>s==='codex'||s==='claude')).size===2 || (openCode && agents.concat(projects).some(a=>a.source==='codex'||a.source==='claude'));
 // Two unnamed sessions look alike, so say what each one is doing.
 const taskHint=a=>{ const about=a.title||a.task||''; return about?' · '+(about.length>40?about.slice(0,38)+'…':about):''; };
 function handoffEligible(a,source) {

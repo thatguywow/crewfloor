@@ -54,7 +54,7 @@ if (!$nodeReady) {
 }
 
 New-Item $to -ItemType Directory -Force | Out-Null
-foreach ($f in 'office.ps1', 'operations.ps1', 'git-jobs.ps1', 'local-checks.ps1', 'presence.ps1', 'workflow.ps1', 'node.ps1', 'memory.ps1', 'memory.cjs', 'peer.cjs', 'bridge-wake.cjs', 'bridge-context.cjs', 'bridge.ps1', 'setup.ps1', 'bridge.cjs', 'bridge-connect.cjs', 'bridge-mcp.cjs', 'bridge-turn.cjs', 'codex-status.cjs', 'tray.ps1', 'ui-assets.ps1', 'index.html', 'hook.ps1', 'hook-config.ps1', 'install-hooks.ps1', 'install.ps1') {
+foreach ($f in 'office.ps1', 'operations.ps1', 'git-jobs.ps1', 'local-checks.ps1', 'presence.ps1', 'workflow.ps1', 'node.ps1', 'memory.ps1', 'memory.cjs', 'peer.cjs', 'bridge-wake.cjs', 'bridge-context.cjs', 'bridge-opencode.mjs', 'bridge.ps1', 'setup.ps1', 'bridge.cjs', 'bridge-connect.cjs', 'bridge-mcp.cjs', 'bridge-turn.cjs', 'codex-status.cjs', 'tray.ps1', 'ui-assets.ps1', 'index.html', 'hook.ps1', 'hook-config.ps1', 'install-hooks.ps1', 'install.ps1') {
   Copy-Item (Join-Path $PSScriptRoot $f) $to -Force
 }
 . (Join-Path $PSScriptRoot 'ui-assets.ps1')

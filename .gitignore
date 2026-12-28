@@ -14,3 +14,5 @@ node_modules/
 .codex/
 .claude/
 HANDOFF.local.md
+# PowerShell writes its module cache here when a test runs without LOCALAPPDATA.
+/Microsoft/

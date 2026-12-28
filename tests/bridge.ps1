@@ -20,6 +20,7 @@ try {
   $code=$code.Replace('Join-Path $HOME ','Join-Path $box ').Replace('Join-Path $PSScriptRoot ','Join-Path $root ')
   . ([scriptblock]::Create($code))
   $ErrorActionPreference='Stop'
+  $workerLimit=20000 # A busy PC may answer slowly. That is not what this suite checks.
   if ($state -ne "$box\.agent-office" -or $claude -ne "$box\claude") { throw 'Fixture not isolated' }
   $node=(Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
   if ((& $node -p "require('os').homedir()") -ne $box) { throw 'MCP server would use the real profile' }
@@ -245,7 +246,7 @@ done(0);
       function Invoke-NodeWorker($script,$label,$q) {
         $result=& $realWorker $script $label $q
         if ($q.op -eq $lost) {
-          if (!$result.ok) { throw "Expected a committed $lost operation" }
+          if (!$result.ok) { throw "Expected a committed $lost operation: $($result.message)" }
           return @{ok=$false;message='Simulated timeout after commit'}
         }
         return $result

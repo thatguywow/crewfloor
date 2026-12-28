@@ -3,8 +3,8 @@
 $bridgeStarted=[Diagnostics.Process]::GetCurrentProcess().StartTime.ToFileTimeUtc()
 $bridge=@{owner="$PID-$bridgeStarted"; recovered=$false; waiting=$true; next=[DateTime]::MinValue; stamp=''; full=[DateTime]::MinValue; blocked=@{}; notices=@(); noticeStamp=''; noticeNext=[DateTime]::MinValue; jobs=[Collections.ArrayList]::new()}
 $bridgeFields=@{
-  setup=@(); list=@(); connect=@(); disconnect=@(); enable=@(); disable=@(); revoke=@('task')
-  remind=@('task','revision','role'); start=@('lead','brief'); standby=@('mode')
+  setup=@(); list=@(); connect=@('agents'); disconnect=@(); enable=@('agents'); disable=@(); revoke=@('task')
+  remind=@('task','revision','role'); start=@('lead','worker','brief'); standby=@('mode')
   grant=@('task','revision','runs','minutes','usd','resume'); lead=@('task','revision','lead'); cancel=@('task','revision')
 }
 
@@ -20,7 +20,8 @@ function Invoke-ProjectBridge($q) {
     $target=Find-ReminderSession $q.role $q.cwd
     if (!$target) { return @{ok=$false;message='No active session can take this reminder. Open the agent in this folder and ask it to check Crewfloor.'} }
   }
-  $reply=Invoke-NodeWorker 'bridge.cjs' 'Agent bridge' $request
+  # Connecting writes several files and asks Git about them. It must not be stopped halfway on a slow PC.
+  $reply=Invoke-NodeWorker 'bridge.cjs' 'Agent bridge' $request $(if ($op -in 'connect','disconnect') { 10000 } else { $workerLimit })
   if (!$reply.ok) { return @{ok=$false;message=$reply.message} }
   if ($op -eq 'remind') {
     try { Queue-BridgeNotice $target 'A shared task is waiting. Check Crewfloor at your next stopping point.' }
@@ -38,9 +39,9 @@ function Invoke-ProjectBridge($q) {
         $task.recovery | Add-Member canRemind $targets[$role]
       }
     }
-    return @{ok=$true;enabled=$reply.enabled;configured=$reply.configured;seen=$reply.seen;listening=$reply.listening;listeningUntil=$reply.listeningUntil;standby=$reply.standby;tasks=$tasks}
+    return @{ok=$true;enabled=$reply.enabled;configured=$reply.configured;seen=$reply.seen;listening=$reply.listening;listeningUntil=$reply.listeningUntil;standby=$reply.standby;crew=@($reply.crew);tasks=$tasks}
   }
-  if ($op -eq 'setup') { return @{ok=$true;codex=$reply.codex;claude=$reply.claude;wake=$reply.wake} }
+  if ($op -eq 'setup') { return @{ok=$true;codex=$reply.codex;claude=$reply.claude;opencode=$reply.opencode;wake=$reply.wake} }
   if ($op -eq 'start') { return @{ok=$true;worker=$reply.worker;heard=$reply.heard} }
   if ($op -in 'connect','disconnect') { return @{ok=$true;changed=@($reply.changed);notes=@($reply.notes)} }
   if ($op -eq 'grant') { $bridge.waiting=$true; $bridge.stamp=''; $bridge.next=[DateTime]::MinValue }
@@ -122,7 +123,7 @@ function Send-BridgeNotices {
     if (!$lead -or !$lead.hooked -or $lead.listening -or $lead.mayListen -or $lead.kind -in 'done','quiet') { continue }
     # Record first. A lost notice is better than a repeated one.
     if (!(Invoke-NodeWorker 'bridge.cjs' 'Agent bridge' @{op='noticed';items=@($notice.items)}).ok) { continue }
-    try { Queue-BridgeNotice $lead "The other agent left $($notice.tasks) task(s) and $($notice.messages) message(s) for you in this project. Use the crewfloor check tool when you reach a good stopping point." }
+    try { Queue-BridgeNotice $lead "Another agent or the user left $($notice.tasks) task(s) and $($notice.messages) message(s) for you in this project. Use the crewfloor check tool when you reach a good stopping point." }
     catch { Write-Log 'Could not queue the automatic bridge notice.' }
   }
 }

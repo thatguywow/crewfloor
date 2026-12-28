@@ -5,16 +5,14 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
-const {projectKey,within,privateFolder}=require('./memory.cjs');
+const {memory,projectKey,within,privateFolder,agentNames}=require('./memory.cjs');
 const {exchange}=require('./peer.cjs');
-const {connect,disconnect,written,configured,present,claudeEntry,codexBlock,wakeText,ConnectError}=require('./bridge-connect.cjs');
-
+const {connect,disconnect,written,configured,present,claudeEntry,codexBlock,opencodeFile,wakeText,ConnectError}=require('./bridge-connect.cjs');
 const {recentEdits,savedNotes,commitOf,gitState}=require('./bridge-context.cjs');
-const {memory}=require('./memory.cjs');
 
 const day=86400000;
-const roles=['codex','claude'];
-const other=role=>role==='codex'?'claude':'codex';
+const roles=Object.keys(agentNames), usualCrew=['codex','claude'];
+const namesOf=list=>list.map(role=>agentNames[role]);
 const limits={title:120,brief:6000,note:4000,openTasks:10,rounds:5,runsPerDay:12};
 const finished=['approved','declined','cancelled'];
 const activeRun="('starting','running')";
@@ -43,6 +41,52 @@ CREATE UNIQUE INDEX one_run_per_turn ON runs(task,revision) WHERE retired=0;
 CREATE UNIQUE INDEX one_active_run ON runs(project) WHERE status IN ${activeRun};
 CREATE INDEX task_project ON tasks(project,changed);
 PRAGMA user_version=1;`;
+// The worker is always known. A task names it only if it is not the usual partner of its lead, Codex or Claude Code.
+// So a project with those two keeps the first format, and sessions that still run an earlier version stay connected.
+const extraTables=`CREATE TABLE IF NOT EXISTS workers (task TEXT PRIMARY KEY, role TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS crew (project TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(project,role)) STRICT;`;
+const allTasks=`SELECT tasks.*,coalesce((SELECT role FROM workers WHERE workers.task=tasks.id),
+  CASE lead WHEN 'codex' THEN 'claude' WHEN 'claude' THEN 'codex' END) AS worker FROM tasks`;
+// The first format allows only two leads. A third agent moves the store to the second one. Earlier versions refuse that,
+// because they would give its tasks to the wrong agent. Runs inside the caller's transaction, so it happens fully or not at all.
+function allowAnyLead(db) {
+  if (db.prepare('PRAGMA user_version').get().user_version!==1) return;
+  const count=table=>db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, before=count('tasks');
+  db.exec(`CREATE TABLE tasks_next (id TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT NOT NULL, brief TEXT NOT NULL,
+    lead TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, rounds INTEGER NOT NULL,
+    result TEXT, review TEXT, creator TEXT NOT NULL, actor TEXT NOT NULL, created INTEGER NOT NULL, changed INTEGER NOT NULL) STRICT;
+    INSERT INTO tasks_next SELECT * FROM tasks ORDER BY rowid`);
+  need(count('tasks_next')===before,'The shared tasks could not be carried over. Nothing was changed.');
+  db.exec('DROP TABLE tasks; ALTER TABLE tasks_next RENAME TO tasks; CREATE INDEX task_project ON tasks(project,changed); PRAGMA user_version=2');
+}
+// The agents the user connected in this project.
+function crewOf(db,project) {
+  const known=db.prepare('SELECT role FROM crew WHERE project=?').all(project).map(r=>r.role);
+  return known.length?roles.filter(role=>known.includes(role)):usualCrew;
+}
+const others=(db,project,role)=>crewOf(db,project).filter(r=>r!==role);
+function checkCrew(db,project,agents) {
+  need(Array.isArray(agents) && agents.every(role=>roles.includes(role)) && new Set(agents).size>1 && new Set(agents).size===agents.length,'Choose at least two agents.');
+  const lost=db?.prepare(`${allTasks} WHERE project=? AND state NOT IN ('approved','declined','cancelled')`).all(project).flatMap(t=>[t.lead,t.worker]).find(role=>!agents.includes(role));
+  need(!lost,`${agentNames[lost]} still has an open shared task here. Finish or cancel it first.`);
+}
+function setCrew(db,project,agents) {
+  checkCrew(db,project,agents);
+  if (agents.some(role=>!usualCrew.includes(role))) allowAnyLead(db);
+  db.prepare('DELETE FROM crew WHERE project=?').run(project);
+  if (usualCrew.some(role=>!agents.includes(role)) || agents.length>2) for (const role of agents) db.prepare('INSERT INTO crew VALUES(?,?)').run(project,role);
+}
+// The one agent something is for. With several it has to be named, so nothing goes to the wrong one.
+function partner(db,project,role,named) {
+  const list=others(db,project,role);
+  need(named===undefined || list.includes(named),`${agentNames[named]??'That agent'} is not connected in this project. Choose ${list.join(' or ')}.`);
+  need(named || list.length===1,`Several agents share this project. Name one: ${list.join(' or ')}.`);
+  return named??list[0];
+}
+function setWorker(db,id,lead,role) {
+  db.prepare('DELETE FROM workers WHERE task=?').run(id);
+  if (!usualCrew.includes(lead) || !usualCrew.includes(role)) db.prepare('INSERT INTO workers VALUES(?,?)').run(id,role);
+}
 
 function open(dir,create) {
   const file=path.join(dir,'bridge.sqlite');
@@ -65,14 +109,15 @@ function transact(dir,create,work) {
     db.exec('BEGIN IMMEDIATE');
     const version=db.prepare('PRAGMA user_version').get().user_version;
     if (version===0) db.exec(schema);
-    else need(version===1,'Unknown bridge format. Use a compatible Crewfloor version.');
+    else need([1,2].includes(version),'Unknown bridge format. Use a compatible Crewfloor version.');
+    db.exec(extraTables);
     const result=work(db);
     db.exec('COMMIT');
     return result;
   } finally { db.close(); } // Closing rolls back anything uncommitted.
 }
 
-const worker=task=>other(task.lead);
+const worker=task=>task.worker;
 // Who must act next. A working task already has its worker, so nothing may be launched for it automatically.
 function turn(task) {
   if (task.state==='submitted') return task.lead;
@@ -83,13 +128,14 @@ function record(db,task,actor,kind,fields,now) {
   const next={...task,...fields,revision:task.revision+1,actor,changed:now};
   db.prepare('UPDATE tasks SET lead=?,state=?,revision=?,rounds=?,result=?,review=?,actor=?,changed=? WHERE id=?')
     .run(next.lead,next.state,next.revision,next.rounds,next.result,next.review,actor,now,task.id);
+  if (next.lead!==task.lead) setWorker(db,task.id,next.lead,next.worker);
   db.prepare('INSERT INTO events(task,revision,at,actor,kind) VALUES(?,?,?,?,?)').run(task.id,next.revision,now,actor,kind);
   if (finished.includes(next.state)) db.prepare('DELETE FROM grants WHERE task=?').run(task.id);
   return next;
 }
 function load(db,project,id,revision) {
   need(typeof id==='string' && /^[a-f0-9-]{36}$/.test(id),'Choose a task ID.');
-  const task=db.prepare('SELECT * FROM tasks WHERE id=? AND project=?').get(id,project);
+  const task=db.prepare(allTasks+' WHERE id=? AND project=?').get(id,project);
   need(task,'No such task in this project.');
   if (revision!==undefined) need(task.revision===revision,`This task changed (now revision ${task.revision}, ${task.state}). Read it again before acting.`);
   return task;
@@ -119,7 +165,7 @@ function pending(dir,cwd,project,role,now,mode) {
   return transact(dir,false,db=>{
     const fresh=item=>!receipt(db,item,role) && !(forNotice && db.prepare('SELECT 1 FROM notices WHERE item=?').get(item));
     const messages=inbox.map(m=>'message:'+m.id).filter(fresh);
-    const tasks=db.prepare('SELECT * FROM tasks WHERE project=?').all(project)
+    const tasks=db.prepare(allTasks+' WHERE project=?').all(project)
       .filter(t=>turn(t)===role && t.actor!==role && !(forNotice && db.prepare(`SELECT 1 FROM runs WHERE task=? AND status IN ${activeRun}`).get(t.id)))
       .map(turnItem).filter(fresh);
     return mode?{messages,tasks}:{messages:messages.length,tasks:tasks.length};
@@ -128,7 +174,7 @@ function pending(dir,cwd,project,role,now,mode) {
 
 // Tasks the other side or the user closed that this role has not been told about.
 function closedTasks(db,project,role,now) {
-  return db.prepare('SELECT * FROM tasks WHERE project=? AND changed>? ORDER BY changed').all(project,now-day)
+  return db.prepare(allTasks+' WHERE project=? AND changed>? ORDER BY changed').all(project,now-day)
     .filter(t=>finished.includes(t.state) && t.actor!==role && !receipt(db,turnItem(t),role));
 }
 // Separate table, so servers from an earlier version keep working with the same store.
@@ -207,9 +253,9 @@ function options(db,project) {
   return {standby:standbyModes.includes(known)?known:'shared'};
 }
 // Hooks run in every project. This short list lets them leave unconnected ones at once, without opening the store.
-// A Claude Code session hears the other agent after its turn through a hook in the project, or through the plugin.
-const canListen=(db,project,now)=>!!linked(db.dir).find(p=>p.project===project)?.wake
-  || !!db.prepare("SELECT 1 FROM threads WHERE role='claude' AND project=? AND home='plugin' AND at>?").get(project,now-threadLasts);
+// A Claude Code session hears the others after its turn through a hook in the project, or through the plugin. OpenCode always uses a plugin.
+const canListen=(db,project,role,now)=>(role==='claude' && !!linked(db.dir).find(p=>p.project===project)?.wake)
+  || !!db.prepare("SELECT 1 FROM threads WHERE role=? AND project=? AND home='plugin' AND at>?").get(role,project,now-threadLasts);
 const linkedFile=dir=>path.join(dir,'linked.json');
 function linked(dir) {
   try { const list=JSON.parse(fs.readFileSync(linkedFile(dir),'utf8')).projects; return Array.isArray(list)?list:[]; } catch { return []; }
@@ -242,18 +288,19 @@ function recovery(db,t,now,until) {
   return {since,remindedAt:reminded?.at??null};
 }
 
-function createTask(db,project,creator,lead,title,brief,now) {
+function createTask(db,project,creator,lead,does,title,brief,now) {
   title=text(title,limits.title,'a title'); brief=text(brief,limits.brief,'a brief');
   db.prepare(`DELETE FROM tasks WHERE state IN ('approved','declined','cancelled') AND changed<?`).run(now-30*day);
-  for (const table of ['events','grants','runs']) db.exec(`DELETE FROM ${table} WHERE task NOT IN (SELECT id FROM tasks)`);
+  for (const table of ['events','grants','runs','workers']) db.exec(`DELETE FROM ${table} WHERE task NOT IN (SELECT id FROM tasks)`);
   db.prepare('DELETE FROM receipts WHERE delivered<?').run(now-30*day);
   db.prepare(`DELETE FROM notices WHERE at<? AND item NOT IN
     (SELECT 'reminder:task:'||id||':'||revision FROM tasks UNION SELECT 'task:'||id||':'||revision FROM tasks)`).run(now-30*day);
   const count=db.prepare("SELECT count(*) AS n FROM tasks WHERE project=? AND state NOT IN ('approved','declined','cancelled')").get(project).n;
   need(count<limits.openTasks,'Too many open tasks. Finish or cancel one first.');
   // The creator already knows the brief, so a task it will do itself starts in progress.
-  const id=randomUUID(), state=creator===other(lead)?'working':'offered';
+  const id=randomUUID(), state=creator===does?'working':'offered';
   db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?,1,0,NULL,NULL,?,?,?,?)').run(id,project,title,brief,lead,state,creator,creator,now,now);
+  setWorker(db,id,lead,does);
   db.prepare("INSERT INTO events(task,revision,at,actor,kind) VALUES(?,1,?,?,'created')").run(id,now,creator);
   return load(db,project,id);
 }
@@ -265,15 +312,15 @@ const hasTable=(db,name)=>!!db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?
 function story(db,dir,cwd,project,role,now) {
   const rows=db.prepare('SELECT state,changed FROM tasks WHERE project=?').all(project);
   return {open:rows.filter(t=>!finished.includes(t.state)).length,done:rows.filter(t=>t.state==='approved' && now-t.changed<7*day).length,
-    edits:recentEdits(dir,cwd,now).filter(e=>e.agent===other(role)).length,notes:savedNotes(dir,cwd,now).length};
+    edits:recentEdits(dir,cwd,now).filter(e=>e.agent!==role).length,notes:savedNotes(dir,cwd,now).length};
 }
 const ago=(at,now)=>{ const m=Math.max(0,Math.round((now-at)/60000)); return m<90?m+' min ago':m<2880?Math.round(m/60)+' h ago':Math.round(m/1440)+' days ago'; };
 const brief=(value,max=400)=>value && value.length>max?value.slice(0,max).trimEnd()+'…':value;
 function catchUp(dir,cwd,project,now) {
   const tasks=transact(dir,false,db=>{
-    const rows=db.prepare('SELECT * FROM tasks WHERE project=? ORDER BY changed DESC').all(project);
+    const rows=db.prepare(allTasks+' WHERE project=? ORDER BY changed DESC').all(project);
     const head=t=>hasTable(db,'commits')?db.prepare('SELECT head FROM commits WHERE task=? ORDER BY revision DESC LIMIT 1').get(t.id)?.head??null:null;
-    return {open_tasks:rows.filter(t=>!finished.includes(t.state)).map(t=>({id:t.id,title:t.title,state:t.state,lead:t.lead,waiting_for:turn(t),changed:ago(t.changed,now)})),
+    return {open_tasks:rows.filter(t=>!finished.includes(t.state)).map(t=>({id:t.id,title:t.title,state:t.state,lead:t.lead,worker:t.worker,waiting_for:turn(t),changed:ago(t.changed,now)})),
       decided:rows.filter(t=>t.state==='approved').slice(0,3).map(t=>({id:t.id,title:t.title,result:brief(t.result),review:brief(t.review),approved:ago(t.changed,now),at_commit:head(t)}))};
   });
   const edits=recentEdits(dir,cwd,now);
@@ -284,19 +331,23 @@ function catchUp(dir,cwd,project,now) {
 
 // --- Agent operations. The role comes from the server process, never from a tool argument. ---
 function agent(dir,cwd,role,op,q={},now=Date.now()) {
-  need(roles.includes(role),'Start the bridge with the codex or claude role.');
+  need(roles.includes(role),`Start the bridge with one of these roles: ${roles.join(', ')}.`);
   const project=projectKey(cwd);
-  const enabled=transact(dir,false,db=>!!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled);
+  const {enabled,crew}=transact(dir,false,db=>({enabled:!!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled,crew:db?crewOf(db,project):usualCrew}));
   // Proof that a client of this role loaded the server for this project.
-  if (enabled) transact(dir,false,db=>db.prepare('INSERT INTO seen VALUES(?,?,?) ON CONFLICT DO UPDATE SET at=excluded.at').run(project,role,now));
+  if (enabled && crew.includes(role)) transact(dir,false,db=>db.prepare('INSERT INTO seen VALUES(?,?,?) ON CONFLICT DO UPDATE SET at=excluded.at').run(project,role,now));
   if (op==='hello') { if (enabled && !linked(dir).some(p=>p.project===project)) syncLinked(dir); return {}; }
-  if (op==='status') return {project:cwd,role,enabled};
+  if (op==='status') return {project:cwd,role,enabled,...enabled?{agents:crew}:{}};
   need(enabled,'The user has not turned on the agent bridge for this project. Ask them to choose Projects, Bridge, then Connect in Crewfloor.');
+  need(crew.includes(role),`${agentNames[role]} is not one of the agents the user connected in this project.`);
 
   if (op==='catchup') return catchUp(dir,cwd,project,now);
   if (op==='note') return {note:memory(dir,{op:'read',cwd,id:q.note_id},now).note};
-  if (op==='send') return exchange(dir,cwd,role,'post',q.body,now);
-  if (op==='waiting') return {waiting:pending(dir,cwd,project,role,now,false),...transact(dir,false,db=>({peer_listening:!!listeners(db,project,now)[other(role)],...wakeProven(db,role) && (role==='codex'?options(db,project).standby!=='off':canListen(db,project,now))?{wakes_you:true}:{}}))};
+  if (op==='send') return exchange(dir,cwd,role,'post',q.body,now,transact(dir,false,db=>partner(db,project,role,q.to)));
+  if (op==='waiting') return {waiting:pending(dir,cwd,project,role,now,false),...transact(dir,false,db=>{
+    const hears=listeners(db,project,now), list=others(db,project,role), wakes=wakeProven(db,role) && (role==='codex'?options(db,project).standby!=='off':canListen(db,project,role,now));
+    return {peer_listening:list.every(r=>hears[r]),...list.length>1?{listening:Object.fromEntries(list.map(r=>[r,!!hears[r]]))}:{},...wakes?{wakes_you:true}:{}};
+  })};
   if (op==='listen') {
     transact(dir,false,db=>{
       db.exec(listeningTable);
@@ -309,7 +360,7 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
     const {messages}=pending(dir,cwd,project,role,now,false);
     // A task this role already accepted is its own work, not something to wait for.
     return transact(dir,false,db=>({ready:messages>0 || closedTasks(db,project,role,now).length>0 ||
-      db.prepare('SELECT * FROM tasks WHERE project=?').all(project).some(t=>turn(t)===role && t.state!=='working')}));
+      db.prepare(allTasks+' WHERE project=?').all(project).some(t=>turn(t)===role && t.state!=='working')}));
   }
   if (op==='check') {
     // A second check shows that the client kept going after the last delivery, so those messages can leave the queue.
@@ -320,7 +371,7 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
     const messages=exchange(dir,cwd,role,'inbox',null,now).items;
     return transact(dir,false,db=>{
       for (const m of messages) deliver(db,'message:'+m.id,role,now);
-      const tasks=db.prepare('SELECT * FROM tasks WHERE project=? ORDER BY changed').all(project).filter(t=>turn(t)===role);
+      const tasks=db.prepare(allTasks+' WHERE project=? ORDER BY changed').all(project).filter(t=>turn(t)===role);
       for (const t of tasks) if (t.actor!==role) deliver(db,turnItem(t),role,now);
       const closed=closedTasks(db,project,role,now);
       for (const t of closed) deliver(db,turnItem(t),role,now);
@@ -330,13 +381,13 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
   if (op==='sent') {
     const items=exchange(dir,cwd,role,'sent',null,now).items;
     return transact(dir,false,db=>({items:items.map(i=>{
-      const at=receipt(db,'message:'+i.id,other(role));
+      const at=receipt(db,'message:'+i.id,i.reader);
       return {...i,status:at && ['queued','acknowledged'].includes(i.status)?'delivered':i.status,delivered_at:at};
     })}));
   }
   const head=['submit','review'].includes(op)?commitOf(cwd):null; // Asked before the store is locked.
   return transact(dir,false,db=>{
-    if (op==='list') return {tasks:db.prepare('SELECT * FROM tasks WHERE project=? ORDER BY changed DESC LIMIT 20').all(project).map(t=>view(db,t))};
+    if (op==='list') return {tasks:db.prepare(allTasks+' WHERE project=? ORDER BY changed DESC LIMIT 20').all(project).map(t=>view(db,t))};
     if (op==='get') {
       const task=load(db,project,q.task_id);
       if (turn(task)===role && task.actor!==role) deliver(db,turnItem(task),role,now);
@@ -344,7 +395,8 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
     }
     if (op==='create') {
       need(['me','peer'].includes(q.lead),'Say who leads this task: me or peer.');
-      return {task:view(db,createTask(db,project,role,q.lead==='me'?role:other(role),q.title,q.brief,now),true)};
+      const peer=partner(db,project,role,q.agent);
+      return {task:view(db,q.lead==='me'?createTask(db,project,role,role,peer,q.title,q.brief,now):createTask(db,project,role,peer,role,q.title,q.brief,now),true)};
     }
     need(whole(q.revision,1,1e9),'Pass the revision you last read.');
     const task=load(db,project,q.task_id,q.revision);
@@ -374,7 +426,7 @@ function agent(dir,cwd,role,op,q={},now=Date.now()) {
         return save('changes requested',{state:'changes',review,rounds:task.rounds+1});
       }
       // Only the lead can give the lead away. The former lead becomes the worker and must accept.
-      case 'transfer': asLead(); idle(); from('offered','working','changes'); return save('lead transferred',{lead:other(role),state:'offered'});
+      case 'transfer': asLead(); idle(); from('offered','working','changes'); return save('lead transferred',{lead:task.worker,worker:task.lead,state:'offered'});
       case 'cancel': asLead(); need(!finished.includes(task.state),'This task is already closed.'); return save('cancelled',{state:'cancelled'});
       default: need(false,'Unknown bridge operation.');
     }
@@ -397,12 +449,22 @@ function prompt(task,provider) {
   ].join('\n');
 }
 function office(dir,q,now=Date.now()) {
-  if (q.op==='setup') return {codex:setup('codex',q.cwd),claude:setup('claude',q.cwd),wake:wakeText()};
+  if (q.op==='setup') return {codex:setup('codex',q.cwd),claude:setup('claude',q.cwd),opencode:setup('opencode',q.cwd),wake:wakeText()};
   if (q.op==='connect') {
     const project=projectKey(q.cwd);
-    const result=connect(q.cwd,entries(dir,project));
-    office(dir,{op:'enable',cwd:q.cwd},now);
-    entries(dir,project,written(q.cwd));
+    // Settle who takes part before any file changes.
+    let moved=false;
+    const agents=transact(dir,false,db=>{
+      const next=q.agents??(db?crewOf(db,project):usualCrew);
+      checkCrew(db,project,next);
+      moved=!!db && next.some(role=>!usualCrew.includes(role)) && db.prepare('PRAGMA user_version').get().user_version===1
+        && !!db.prepare('SELECT 1 FROM projects WHERE enabled=1 AND project<>?').get(project);
+      return next;
+    });
+    const result=connect(q.cwd,entries(dir,project),agents);
+    office(dir,{op:'enable',cwd:q.cwd,agents},now);
+    entries(dir,project,written(q.cwd,agents));
+    if (moved) result.notes.push('If the bridge stops answering in a session of another project, restart that session. It still runs an earlier Crewfloor version.');
     syncLinked(dir);
     return result;
   }
@@ -415,8 +477,8 @@ function office(dir,q,now=Date.now()) {
     return result;
   }
   if (q.op==='notices') {
-    const projects=transact(dir,false,db=>db?db.prepare('SELECT project,cwd FROM projects WHERE enabled=1').all():[]);
-    return {notices:projects.flatMap(p=>roles.map(role=>{
+    const projects=transact(dir,false,db=>db?db.prepare('SELECT project,cwd FROM projects WHERE enabled=1').all().map(p=>({...p,crew:crewOf(db,p.project)})):[]);
+    return {notices:projects.flatMap(p=>p.crew.map(role=>{
       const {messages,tasks}=pending(dir,p.cwd,p.project,role,now,true);
       return {cwd:p.cwd,role,messages:messages.length,tasks:tasks.length,items:[...messages,...tasks]};
     })).filter(n=>n.items.length)};
@@ -425,6 +487,7 @@ function office(dir,q,now=Date.now()) {
     const project=projectKey(q.cwd);
     const result=transact(dir,true,db=>{
       db.prepare('INSERT INTO projects VALUES(?,?,1,?) ON CONFLICT(project) DO UPDATE SET enabled=1,cwd=excluded.cwd,changed=excluded.changed').run(project,q.cwd,now);
+      if (q.agents) setCrew(db,project,q.agents);
       return {enabled:true};
     });
     syncLinked(dir);
@@ -450,7 +513,7 @@ function office(dir,q,now=Date.now()) {
       // Last check before a process starts. Anything may have changed since the reservation.
       const run=db?.prepare('SELECT * FROM runs WHERE id=?').get(q.id);
       need(run?.status==='starting' && run.owner===String(q.owner||''),'No matching reservation.');
-      const task=db.prepare('SELECT * FROM tasks WHERE id=?').get(run.task);
+      const task=db.prepare(allTasks+' WHERE id=?').get(run.task);
       const grant=db.prepare('SELECT * FROM grants WHERE task=? AND expires>?').get(run.task,now);
       const go=!!task && !!grant && task.revision===run.revision && turn(task)===run.provider
         && !!db.prepare('SELECT enabled FROM projects WHERE project=?').get(run.project)?.enabled
@@ -465,7 +528,7 @@ function office(dir,q,now=Date.now()) {
       need(['nudged','exited','failed','cancelled','timed out','unknown'].includes(q.status),'Unknown run status.');
       const run=db?.prepare('SELECT * FROM runs WHERE id=?').get(q.id);
       need(run && ['starting','running'].includes(run.status),'No matching active run.');
-      const task=db.prepare('SELECT * FROM tasks WHERE id=?').get(run.task);
+      const task=db.prepare(allTasks+' WHERE id=?').get(run.task);
       // A clean exit proves only that the process ended. The task shows whether the turn was finished.
       const unfinished=q.status==='exited' && !!task && turn(task)===run.provider;
       const detail=unfinished?'Ended without finishing its turn. Check the bridge setup and tool permissions.':String(q.detail||'').slice(0,200);
@@ -488,15 +551,15 @@ function office(dir,q,now=Date.now()) {
     const project=projectKey(q.cwd);
     if (q.op==='list') {
       const connection=configured(q.cwd);
-      if (!db) return {enabled:false,configured:connection,seen:{},listening:{},listeningUntil:{},standby:'shared',tasks:[]};
+      if (!db) return {enabled:false,configured:connection,seen:{},listening:{},listeningUntil:{},standby:'shared',crew:usualCrew,tasks:[]};
       const enabled=!!db.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled;
       const listeningUntil=enabled?listeners(db,project,now):{};
       const seen=Object.fromEntries(db.prepare('SELECT role,at FROM seen WHERE project=?').all(project).map(r=>[r.role,r.at]));
       // Silence is only a hint. Long-running work may not touch the bridge.
       // Keep it separate from reminder eligibility: the worker already accepted.
-      return {enabled,configured:connection,listeningUntil,seen,standby:options(db,project).standby,
+      return {enabled,configured:connection,listeningUntil,seen,standby:options(db,project).standby,crew:crewOf(db,project),
         listening:Object.fromEntries(Object.keys(listeningUntil).map(role=>[role,true])),
-        tasks:db.prepare(`SELECT * FROM tasks WHERE project=? ORDER BY state IN ('approved','declined','cancelled'),changed DESC LIMIT 20`).all(project).map(t=>({...view(db,t,true),
+        tasks:db.prepare(`${allTasks} WHERE project=? ORDER BY state IN ('approved','declined','cancelled'),changed DESC LIMIT 20`).all(project).map(t=>({...view(db,t,true),
           quietWorker:enabled && t.state==='working' && !listeningUntil[worker(t)]
             && now-Math.max(t.changed,seen[worker(t)]??0)>=15*60000,
           recovery:enabled?recovery(db,t,now,listeningUntil):null,
@@ -513,10 +576,11 @@ function office(dir,q,now=Date.now()) {
     if (q.op==='start') {
       // Written by the user in the dashboard, so neither agent is its author. The worker is told first.
       need(db.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled,'Connect this project first.');
-      need(roles.includes(q.lead),'Choose codex or claude.');
+      need(crewOf(db,project).includes(q.lead),'Choose who leads.');
+      const does=partner(db,project,q.lead,q.worker??undefined);
       const brief=text(q.brief,limits.brief,'what they should work on');
       const line=brief.split('\n')[0].trim();
-      const task=createTask(db,project,'user',q.lead,line.length>limits.title?line.slice(0,limits.title-1).trimEnd()+'…':line,brief,now);
+      const task=createTask(db,project,'user',q.lead,does,line.length>limits.title?line.slice(0,limits.title-1).trimEnd()+'…':line,brief,now);
       return {worker:worker(task),heard:!!listeners(db,project,now)[worker(task)]};
     }
     const task=load(db,project,q.task,q.op==='revoke'?undefined:q.revision);
@@ -544,11 +608,11 @@ function office(dir,q,now=Date.now()) {
       return {};
     }
     if (q.op==='lead') {
-      need(roles.includes(q.lead),'Choose codex or claude.');
       need(q.lead!==task.lead,'That provider already leads this task.');
+      need(q.lead===task.worker,'Choose the agent that works on this task.');
       need(task.state!=='submitted','Finish the current review before switching the lead.');
       need(!db.prepare(`SELECT 1 FROM runs WHERE task=? AND status IN ${activeRun}`).get(task.id),'Stop the active run before switching the lead.');
-      record(db,task,'user','lead switched',{lead:q.lead,state:'offered'},now);
+      record(db,task,'user','lead switched',{lead:task.worker,worker:task.lead,state:'offered'},now);
       return {};
     }
     if (q.op==='cancel') { record(db,task,'user','cancelled',{state:'cancelled'},now); return {}; }
@@ -571,7 +635,7 @@ function claim(db,q,now) {
     WHERE p.enabled=1 AND g.left>0 AND g.expires>? ORDER BY t.changed`).all(now):[];
   const blocked=[];
   for (const grant of grants) {
-    const task=db.prepare('SELECT * FROM tasks WHERE id=?').get(grant.task);
+    const task=db.prepare(allTasks+' WHERE id=?').get(grant.task);
     if (!['offered','changes','submitted'].includes(task.state)) continue;
     const provider=turn(task);
     if (db.prepare('SELECT 1 FROM runs WHERE task=? AND revision=? AND retired=0').get(task.id,task.revision)) continue;
@@ -582,7 +646,7 @@ function claim(db,q,now) {
     if (taken(db,task,provider,grant,now)) {
       blocked.push({task:task.id,reason:`An open ${provider} session can take this, so nothing was started.`}); continue;
     }
-    if (!(q.ready||[]).includes(provider)) { blocked.push({task:task.id,reason:`${provider} is not ready to launch.`}); continue; }
+    if (!(q.ready||[]).includes(provider)) { blocked.push({task:task.id,reason:provider==='opencode'?'Crewfloor cannot start OpenCode. Keep a session open in this folder.':`${provider} is not ready to launch.`}); continue; }
     const run={id:randomUUID(),task:task.id,provider,cwd:grant.cwd,minutes:grant.minutes,usd:grant.usd,resume:!!grant.resume,prompt:prompt(task,provider)};
     db.prepare('UPDATE grants SET left=left-1 WHERE task=?').run(task.id);
     db.prepare("INSERT INTO runs(id,task,project,provider,revision,status,detail,owner,created,changed) VALUES(?,?,?,?,?,'starting','',?,?,?)")
@@ -597,22 +661,23 @@ const safe=error=>error instanceof BridgeError || error instanceof ConnectError 
 
 // Printed for the user to review and add. Nothing here writes provider settings.
 function setup(role,cwd,script) {
-  need(roles.includes(role),'Choose codex or claude.');
+  need(roles.includes(role),`Choose ${roles.join(', ')}.`);
   projectKey(cwd);
+  if (role==='opencode') return opencodeFile(cwd);
   return role==='claude'?JSON.stringify({mcpServers:{crewfloor:claudeEntry(cwd,script)}},null,2):codexBlock(cwd,script);
 }
 
 module.exports={agent,office,setup,safe,limits,BridgeError,
   // Shared with bridge-turn.cjs. Not reachable through the agent tools.
-  pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,idleCodex,wakeProven,threadProject,story,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
+  pending,turn,worker,allTasks,others,namesOf,crewOf,finished,transact,seenAt,waitRow,listeners,openListeners,idleCodex,wakeProven,threadProject,story,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
 if (require.main===module) {
-  const [op,role]=process.argv.slice(2);
+  const [op,role,...more]=process.argv.slice(2);
   try {
     if (op==='setup') process.stdout.write(setup(role,process.cwd())+'\n');
     // The plugin brings its own tools and hooks, so a project needs only this switch and no files.
     else if (['connect','disconnect','on','off'].includes(op)) {
       need(!process.env.CREWFLOOR_RUN,'Only the user can change this connection.');
-      const result=office(path.join(require('node:os').homedir(),'.agent-office'),{op:{on:'enable',off:'disable'}[op]??op,cwd:process.cwd()});
+      const result=office(path.join(require('node:os').homedir(),'.agent-office'),{op:{on:'enable',off:'disable'}[op]??op,cwd:process.cwd(),...role && ['connect','on'].includes(op)?{agents:[role,...more]}:{}});
       console.log(JSON.stringify({ok:true,...result}));
     }
     else if (op==='--office') {
@@ -621,7 +686,7 @@ if (require.main===module) {
       const {dir,request}=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF+/,''));
       process.stdout.write(JSON.stringify({ok:true,...office(dir,request)}));
       if (request.op==='start') require('./bridge-wake.cjs').wakeSoon(dir,request.cwd);
-    } else need(false,'Run bridge.cjs connect, disconnect, on, off, setup codex or setup claude from the project folder.');
+    } else need(false,'Run bridge.cjs connect, disconnect, on, off or setup with codex, claude or opencode from the project folder.');
   } catch (error) {
     if (op!=='--office') process.exitCode=1;
     process.stdout.write(JSON.stringify({ok:false,message:safe(error)}));

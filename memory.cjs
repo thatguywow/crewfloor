@@ -5,6 +5,9 @@ const os = require('node:os');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
 
+// Every agent that can take part in a connected project, with the name people know it by.
+const agentNames={codex:'Codex',claude:'Claude Code',opencode:'OpenCode'};
+
 class MemoryInputError extends Error {}
 function check(ok, message) {
   if (!ok) throw new MemoryInputError(message);
@@ -115,7 +118,7 @@ function handle(dir, request) {
     return {ok:false,message};
   }
 }
-module.exports={memory,handle,projectKey,within,privateFolder};
+module.exports={agentNames,memory,handle,projectKey,within,privateFolder};
 
 if (require.main===module) {
   const [op,id]=process.argv.slice(2);

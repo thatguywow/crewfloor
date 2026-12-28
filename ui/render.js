@@ -374,7 +374,7 @@ function renderProjects() {
       </div>
       ${p.cwd ? `<div class="proj-path">${esc(p.cwd)}</div>` : ''}
       <div class="proj-stats">
-        ${p.cwd&&!demo?`<button data-memory="${esc(p.cwd)}" title="Review project notes and checkpoints">Memory</button>${bothProviders()?`<button data-bridge="${esc(p.cwd)}" title="Share tasks between Codex and Claude Code">Bridge</button>`:''}`:''}
+        ${p.cwd&&!demo?`<button data-memory="${esc(p.cwd)}" title="Review project notes and checkpoints">Memory</button>${bothProviders()?`<button data-bridge="${esc(p.cwd)}" title="Share tasks between your agents">Bridge</button>`:''}`:''}
         <span>${p.active} active</span>
         ${isWatched(p.cwd)?'<span class="verified">Auto checks on</span>':''}
         ${p.listening ? `<span>${p.listening} listening</span>` : ''}

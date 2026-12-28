@@ -3,7 +3,7 @@
 // Hooks note only the path of a changed file, never its content, and only in projects the user connected.
 const fs=require('node:fs');
 const path=require('node:path');
-const {memory,projectKey,within}=require('./memory.cjs');
+const {memory,projectKey,within,agentNames}=require('./memory.cjs');
 const {git}=require('./bridge-connect.cjs');
 
 const hour=3600000, editsLast=4*hour, tail=65536, editTools=['Edit','Write','MultiEdit','NotebookEdit','apply_patch'];
@@ -59,7 +59,7 @@ function recentEdits(dir,cwd,now=Date.now()) {
       if (age>72*hour) { fs.rmSync(file,{force:true}); continue; }
       for (const line of readTail(file).split('\n')) {
         let edit; try { edit=JSON.parse(line.replace(/^\uFEFF/,'')); } catch { continue; } // The first line may be cut.
-        if (!Number.isSafeInteger(edit?.at) || now-edit.at>editsLast || !['codex','claude'].includes(edit.role) || typeof edit.file!=='string') continue;
+        if (!Number.isSafeInteger(edit?.at) || now-edit.at>editsLast || !Object.hasOwn(agentNames,edit.role) || typeof edit.file!=='string') continue;
         const name=inside(edit.file,project), id=edit.role+':'+(windows?name?.toLowerCase():name);
         if (name && !(latest.get(id)?.at>=edit.at)) latest.set(id,{file:name.slice(0,300),agent:edit.role,at:edit.at});
       }

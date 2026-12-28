@@ -24,6 +24,7 @@ function connectionText(source,set,seen,listening) {
   // Earlier use is history. It does not show that a session is connected now.
   if (!set) return 'No current Crewfloor entry in this folder'+used;
   if (used) return 'Set up'+used;
+  if (source==='opencode') return 'Ready. Restart OpenCode in this folder';
   return source==='codex'?'Ready. Restart Codex in this folder. It must be a trusted project':'Ready. Restart Claude Code in this folder and allow the crewfloor server';
 }
 function contactTime(at) {
@@ -34,6 +35,7 @@ function recoveryText(t) {
     const who=providerName(t.worker);
     const status=`No bridge contact from ${who} in this folder for at least 15 minutes. Work may still be running.`;
     if (['starting','running'].includes(t.run?.status)) return status+' Check the active run before taking action.';
+    if (t.worker==='opencode') return status+' Ask OpenCode to continue. If the session has stopped, cancel the task and start it again.';
     const retry=t.grant?'end the current approval and choose Approve runs':'choose Approve runs';
     return status+` Ask ${who} to continue. If the session has stopped, ${retry} to offer the task again.`;
   }
@@ -63,14 +65,14 @@ function taskCard(t,i) {
       <pre>${esc(t.brief)}</pre>${t.result?`<b>Result</b><pre>${esc(t.result)}</pre>`:''}${t.review?`<b>Review</b><pre>${esc(t.review)}</pre>`:''}</details>
     ${openTask(t)?`<div class="review-actions">
       ${t.recovery?.canRemind?`<button data-remind="${i}">Remind ${providerName(t.waiting_for)}</button>`:''}
-      ${t.grant?`<button data-revoke="${i}">End approval</button>`:active?'':`<button data-approve="${i}">Approve runs</button>`}
+      ${t.grant?`<button data-revoke="${i}">End approval</button>`:active||t.waiting_for==='opencode'?'':`<button data-approve="${i}">Approve runs</button>`}
       ${t.state==='submitted'||active?'':`<button data-lead="${i}">Make ${providerName(t.worker)} lead</button>`}
       <button data-cancel-task="${i}">Cancel task</button></div>`:''}</div>`;
 }
 
 // Keeps an open panel current. It redraws in place, and only when something visible changed, because agents check in often.
 function livePanel(box,{read,html,wire,every,keepOpen=false}) {
-  let shown='';
+  let shown='', problem=''; // What went wrong with the last action stays visible until the next one.
   // Leave long text alone while the user is reading it, and everything while an action is running.
   const busy=()=>box.querySelector(keepOpen?'button:disabled':'details[open], button:disabled');
   function draw(r) {
@@ -85,20 +87,26 @@ function livePanel(box,{read,html,wire,every,keepOpen=false}) {
     wire(r,run);
   }
   async function load(quiet=false) {
+    if (!quiet) problem='';
     const r=await read();
+    if (r && problem && box.isConnected) $('#reviewNotice').textContent=problem;
     if (r && !(quiet && busy())) draw(r);
     else if (!r && !shown) box.textContent='';
   }
   // Runs one user action with every button off, then shows the result.
   async function run(work,note) {
     for (const b of box.querySelectorAll('button')) b.disabled=true;
+    problem='';
     const done=await work();
     if (done) {
       shown='';
       await load();
       if (done.notes?.length) alert(done.notes.join('\n'));
       if (note||done.message) toast(note||done.message);
-    } else for (const b of box.querySelectorAll('button')) b.disabled=false;
+    } else {
+      if (box.isConnected) problem=$('#reviewNotice').textContent;
+      for (const b of box.querySelectorAll('button')) b.disabled=false;
+    }
   }
   load();
   const timer=setInterval(()=>{
@@ -108,12 +116,21 @@ function livePanel(box,{read,html,wire,every,keepOpen=false}) {
   return load;
 }
 
-const connectNote='Connect adds one entry to .mcp.json, .codex/config.toml and .claude/settings.local.json in this folder. Both agents can then share work here and answer each other without you, which uses their normal quota. Existing entries are kept, with a backup. Each provider may still ask you to allow the server once.';
-const connectDone='Connected. Restart open Codex and Claude Code sessions in this folder once.';
+const connectNote='Connect adds one entry to .mcp.json, .codex/config.toml and .claude/settings.local.json in this folder, and for OpenCode the file .opencode/plugins/crewfloor.js. The agents can then share work here and answer each other without you, which uses their normal quota. Existing entries are kept, with a backup. Each provider may still ask you to allow the server once.';
+const connectDone='Connected. Restart the open sessions of these agents in this folder once.';
+const allAgents=['codex','claude','opencode'];
+const crewOf=r=>r.crew?.length?r.crew:['codex','claude'];
+const crewNames=list=>list.map(providerName).join(', ').replace(/, ([^,]*)$/,' and $1');
+// Any two or all three. OpenCode 2 is found by its settings folder, which says nothing about whether it is signed in.
+const crewPicker=crew=>allAgents.map(s=>`<label><input type="checkbox" data-crew="${s}" ${crew.includes(s)?'checked':''}> ${providerName(s)}${s==='opencode'?' · version 2 or later':''}</label>`).join('');
+const pickedCrew=box=>[...box.querySelectorAll('[data-crew]')].filter(i=>i.checked).map(i=>i.dataset.crew);
+// Who can lead whom. Two agents give two choices.
+const pairOptions=crew=>crew.flatMap(lead=>crew.filter(s=>s!==lead).map(does=>[lead,does])).sort(([a],[b])=>(b==='claude')-(a==='claude'))
+  .map(([lead,does])=>`<option value="${lead}:${does}">${providerName(lead)} leads, ${providerName(does)} works</option>`).join('');
 const wakeNote='This project was connected before idle agents could be woken. Update it once, and Claude Code hears the other agent even after its turn has ended.';
-const standbyText={shared:'During shared work',always:'Whenever Claude Code is around',off:'Never'};
+const standbyText={shared:'During shared work',always:'Whenever another agent is around',off:'Never'};
 const standbyNote={shared:'Crewfloor wakes Codex when something arrives. An older Codex version listens by itself instead while you share work.',
-  always:'Crewfloor wakes Codex when something arrives. An older Codex version listens instead after every turn while Claude Code is around. To give it something else then, press Stop in Codex first, or it may read your message only when the wait ends.',
+  always:'Crewfloor wakes Codex when something arrives. An older Codex version listens instead after every turn while another agent is around. To give it something else then, press Stop in Codex first, or it may read your message only when the wait ends.',
   off:'Codex still reads what is waiting when its turn ends, but is not woken and does not keep listening.'};
 // Where a new task goes first, and whether anyone has to do something for it to move.
 function startedText(r) {
@@ -131,18 +148,19 @@ async function panelRequest(anchor,body) {
   return r.ok?r:undefined;
 }
 
-const isLinked=r=>!!(r.enabled && r.configured?.codex && r.configured?.claude);
+const isLinked=r=>!!(r.enabled && crewOf(r).every(s=>r.configured?.[s]));
 function bridgeHtml(r) {
-  const tasks=r.tasks||[], set=r.configured||{}, linked=isLinked(r);
-  return `${r.enabled?['codex','claude'].map(s=>`<p><b>${providerName(s)}</b> · ${esc(connectionText(s,set[s],r.seen?.[s],r.listening?.[s]))}</p>`).join(''):''}
-      ${linked?'':`<p class="fine">${connectNote}</p>`}
-      <div class="review-actions">${linked?'':'<button id="bridgeConnect" class="primary">Connect Codex and Claude Code</button>'}
+  const tasks=r.tasks||[], set=r.configured||{}, linked=isLinked(r), crew=crewOf(r), claude=crew.includes('claude');
+  return `${r.enabled?crew.map(s=>`<p><b>${providerName(s)}</b> · ${esc(connectionText(s,set[s],r.seen?.[s],r.listening?.[s]))}</p>`).join(''):''}
+      ${linked?'':`<div id="crewPick" class="review-item"><b>Agents that work together here</b>${crewPicker(crew)}</div><p class="fine">${connectNote}</p>`}
+      <div class="review-actions">${linked?'':'<button id="bridgeConnect" class="primary">Connect</button>'}
         ${r.enabled?'<button id="bridgeRefresh">Refresh</button><button id="bridgeOff">Disconnect</button>':''}</div>
       ${linked?'':'<details class="review-item" id="bridgeSetup"><summary>Set up by hand instead</summary><div></div></details>'}
-      ${linked&&!set.wake?`<div class="review-item"><p>${wakeNote}</p><div class="review-actions"><button id="bridgeWake" class="primary">Update this project</button></div></div>`:''}
-      ${linked?`<div class="review-item"><label for="standby">Codex listens</label>
+      ${linked&&claude&&!set.wake?`<div class="review-item"><p>${wakeNote}</p><div class="review-actions"><button id="bridgeWake" class="primary">Update this project</button></div></div>`:''}
+      ${linked?`<details class="review-item" id="crewPick"><summary>Agents here: ${crewNames(crew)}</summary>${crewPicker(crew)}<div class="review-actions"><button id="crewSave">Save</button></div></details>`:''}
+      ${linked&&crew.includes('codex')?`<div class="review-item"><label for="standby">Codex listens</label>
         <select id="standby">${Object.entries(standbyText).map(([k,v])=>`<option value="${k}" ${k===(r.standby||'shared')?'selected':''}>${v}</option>`).join('')}</select>
-        <p class="fine">${standbyNote[r.standby||'shared']}${set.wake?' Claude Code always listens in the background, without using tokens.':''}</p></div>`:''}
+        <p class="fine">${standbyNote[r.standby||'shared']}${set.wake&&claude?` ${crewNames(crew.filter(s=>s!=='codex'))} always ${crew.length>2?'listen':'listens'} in the background, without using tokens.`:''}</p></div>`:''}
       ${tasks.map(taskCard).join('')||`<p class="empty">${r.enabled?'No shared tasks yet.':'Not connected. Nothing is shared.'}</p>`}`;
 }
 
@@ -150,10 +168,10 @@ function showBridge(cwd) {
   if (!cwd || demo || sharing) return;
   showPanel('Agent bridge',`
     <p class="proj-path">${esc(cwd)}</p>
-    <p class="fine">Codex and Claude Code can share tasks and updates in this folder. Tell either one what you want and who should lead. The other does the work, and the lead reviews it.</p>
+    <p class="fine">Your agents can share tasks and updates in this folder. Tell one of them what you want and who should lead. Another one does the work, and the lead reviews it.</p>
     <form id="bridgeStart" hidden><label for="startBrief">What should they work on together?</label>
       <textarea id="startBrief" rows="3" maxlength="6000" placeholder="Goal, files and what done looks like"></textarea>
-      <div class="review-actions"><select id="startLead" aria-label="Who leads"><option value="claude">Claude Code leads, Codex works</option><option value="codex">Codex leads, Claude Code works</option></select>
+      <div class="review-actions"><select id="startLead" aria-label="Who leads"></select>
         <button class="primary">Start</button></div></form>
     <div id="bridgeBody" aria-live="polite">Loading…</div>`);
   const box=$('#bridgeBody'), form=$('#bridgeStart');
@@ -162,20 +180,28 @@ function showBridge(cwd) {
     const field=$('#startBrief'), button=form.querySelector('button');
     if (!field.value.trim()) { field.focus(); return; }
     button.disabled=true;
-    const r=await bridgeRequest(form,cwd,'start',{lead:$('#startLead').value,brief:field.value});
+    const r=await bridgeRequest(form,cwd,'start',{...Object.fromEntries($('#startLead').value.split(':').map((s,i)=>[['lead','worker'][i],s])),brief:field.value});
     button.disabled=false;
     if (r) { field.value=''; load(); toast(startedText(r)); }
   };
   const wire=(r,run)=>{
     const tasks=r.tasks||[], linked=isLinked(r);
     form.hidden=!linked; // Outside the redrawn part, so typing is never lost.
+    const pairs=pairOptions(crewOf(r)), select=$('#startLead');
+    if (select.dataset.pairs!==pairs) { select.innerHTML=pairs; select.dataset.pairs=pairs; }
     const act=(op,fields={},note)=>run(()=>bridgeRequest(box,cwd,op,fields),note);
-    if (!linked) $('#bridgeConnect').onclick=()=>act('connect',{},connectDone);
+    const connect=()=>{
+      const agents=pickedCrew($('#crewPick'));
+      if (agents.length<2) return run(async()=>{ $('#reviewNotice').textContent='Choose at least two agents.'; });
+      act('connect',{agents},connectDone);
+    };
+    if (!linked) $('#bridgeConnect').onclick=connect;
+    if ($('#crewSave')) $('#crewSave').onclick=connect;
     if ($('#bridgeWake')) $('#bridgeWake').onclick=()=>act('connect',{},'Updated. Claude Code listens after its next turn here.');
     if ($('#standby')) $('#standby').onchange=e=>act('standby',{mode:e.target.value},'Saved. It applies when Codex ends its next turn.');
     if (r.enabled) {
       $('#bridgeRefresh').onclick=()=>load();
-      $('#bridgeOff').onclick=()=>{ if (confirm('Disconnect both agents in this folder? Approvals end. Tasks are kept.')) act('disconnect',{},'Disconnected.'); };
+      $('#bridgeOff').onclick=()=>{ if (confirm('Disconnect the agents in this folder? Approvals end. Tasks are kept.')) act('disconnect',{},'Disconnected.'); };
     }
     const setup=$('#bridgeSetup');
     if (setup) setup.ontoggle=async()=>{
@@ -183,12 +209,13 @@ function showBridge(cwd) {
       if (!setup.open || slot.childElementCount) return;
       const s=await bridgeRequest(slot,cwd,'setup');
       if (!s) return;
-      slot.innerHTML=`<p class="fine">Add the text yourself, restart both sessions, then turn sharing on. Paths are specific to this PC, so keep them out of Git.</p>
+      slot.innerHTML=`<p class="fine">Add the text yourself, restart the sessions, then turn sharing on. Paths are specific to this PC, so keep them out of Git.</p>
         ${r.enabled?'':'<button id="bridgeOn">Turn on without editing files</button>'}
         <b>Codex · .codex/config.toml in the project folder. Codex must trust the project</b><pre>${esc(s.codex)}</pre>
         <b>Claude Code · .mcp.json in the project folder</b><pre>${esc(s.claude)}</pre>
+        <b>OpenCode 2 · .opencode/plugins/crewfloor.js in the project folder</b><pre>${esc(s.opencode)}</pre>
         <b>Optional, wakes an idle Claude Code session · .claude/settings.local.json</b><pre>${esc(s.wake)}</pre>`;
-      if ($('#bridgeOn')) $('#bridgeOn').onclick=()=>act('enable',{},'Sharing is on for this project.');
+      if ($('#bridgeOn')) $('#bridgeOn').onclick=()=>act('enable',{agents:pickedCrew($('#crewPick'))},'Sharing is on for this project.');
     };
     box.onclick=e=>{
       const d=e.target.closest('button')?.dataset;
@@ -208,7 +235,7 @@ function approveRuns(cwd,t) {
   showPanel('Approve runs',`
     <p class="proj-path">${esc(cwd)}</p>
     <b>${esc(t.title)}</b><pre>${esc(t.brief)}</pre>
-    <p class="fine">Crewfloor can start ${providerName(t.waiting_for)} next, then the other provider when the task passes to it. Each run uses that provider's quota or credit and can edit this folder under the usual launch settings. The approval ends after the runs are used, after a failure, or in 24 hours. An unattended run can pass work only if your own provider settings already allow the bridge tools.</p>
+    <p class="fine">Crewfloor can start ${providerName(t.waiting_for)} next, then the other agent when the task passes to it. It cannot start OpenCode, so keep a session of it open. Each run uses that provider's quota or credit and can edit this folder under the usual launch settings. The approval ends after the runs are used, after a failure, or in 24 hours. An unattended run can pass work only if your own provider settings already allow the bridge tools.</p>
     ${t.state==='working'?`<div class="err-note">${providerName(t.waiting_for)} already accepted this task. Approving offers it again. Continue only if that session has stopped.</div>`:''}
     <div class="review-pair">
       <div><label for="runCount">Runs in total</label><select id="runCount">${[1,2,3,4,5,6].map(n=>`<option ${n===2?'selected':''}>${n}</option>`).join('')}</select></div>

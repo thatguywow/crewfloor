@@ -2,6 +2,11 @@
 # Checking never changes a file. Adding a folder and setting up hooks need a user action in the dashboard.
 $installedRoot=Join-Path $env:LOCALAPPDATA 'AgentOffice'
 
+# OpenCode's own folders. They show that it was used here, not which version it is or whether it is signed in.
+function Test-OpenCode {
+  return [bool](@('.config\opencode','.local\share\opencode') | Where-Object { [IO.Directory]::Exists((Join-Path $env:USERPROFILE $_)) })
+}
+
 function Test-ProviderRan($name) {
   $sessions=if ($name -eq 'claude') { Join-Path $claude 'projects' } else { Join-Path $codex 'sessions' }
   return [bool](Get-ChildItem -LiteralPath $sessions -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -28,7 +33,7 @@ function Get-ProviderSetup($name) {
 
 # Reading the connection needs Node. An entry in the project files is a hint without it. It may also come from a teammate.
 function Test-BridgeEntry($cwd) {
-  foreach ($pair in @(@('.mcp.json','"crewfloor"\s*:'),@('.codex\config.toml','(?m)^\s*\[\s*["'']?mcp_servers["'']?\s*\.\s*["'']?crewfloor\b'))) {
+  foreach ($pair in @(@('.mcp.json','"crewfloor"\s*:'),@('.codex\config.toml','(?m)^\s*\[\s*["'']?mcp_servers["'']?\s*\.\s*["'']?crewfloor\b'),@('.opencode\plugins\crewfloor.js','crewfloor\('))) {
     try {
       $file=[IO.FileInfo]::new([IO.Path]::Combine($cwd,$pair[0]))
       if ($file.Exists -and $file.Length -lt 1MB -and [IO.File]::ReadAllText($file.FullName) -match $pair[1]) { return $true }
@@ -49,13 +54,13 @@ function Test-AnyBridgeEntry {
 function Get-OfficeSetup($q) {
   $node=Get-NodeState
   $node=@{state=$node.state;version=$node.version;path=$node.path;clients=(Get-ClientNodeState)}
-  $result=@{ok=$true;node=$node;claude=(Get-ProviderSetup 'claude');codex=(Get-ProviderSetup 'codex');installed=($officeRoot -eq $installedRoot);project=$null;linked=$false}
+  $result=@{ok=$true;node=$node;claude=(Get-ProviderSetup 'claude');codex=(Get-ProviderSetup 'codex');installed=($officeRoot -eq $installedRoot);project=$null;linked=$false;opencode=(Test-OpenCode)}
   if ($q.cwd) {
     if ($q.cwd -isnot [string] -or @(Get-LocalFolders) -notcontains $q.cwd) { return @{ok=$false;message='Pick a known local project.'} }
     $project=@{cwd=$q.cwd;added=(Test-AddedFolder $q.cwd);bridge=$null;problem='';entry=(Test-BridgeEntry $q.cwd)}
     if ($result.node.state -eq 'ready') {
       $bridgeState=Invoke-ProjectBridge @{op='list';cwd=$q.cwd}
-      if ($bridgeState.ok) { $project.bridge=@{enabled=$bridgeState.enabled;configured=$bridgeState.configured;seen=$bridgeState.seen;listening=$bridgeState.listening} }
+      if ($bridgeState.ok) { $project.bridge=@{enabled=$bridgeState.enabled;configured=$bridgeState.configured;seen=$bridgeState.seen;listening=$bridgeState.listening;crew=$bridgeState.crew} }
       else { $project.problem=$bridgeState.message }
     }
     $result.project=$project
@@ -118,7 +123,7 @@ function Remove-OfficeFolder($q) {
   if ([IO.File]::Exists((Join-Path $state 'bridge.sqlite'))) {
     $bridgeState=Invoke-ProjectBridge @{op='list';cwd=$q.cwd}
     if (!$bridgeState.ok) { return @{ok=$false;message="Could not check the connection first. $($bridgeState.message)"} }
-    if ($bridgeState.enabled -or $bridgeState.configured.claude -or $bridgeState.configured.codex) { return @{ok=$false;message='Disconnect the agents in this folder first.'} }
+    if ($bridgeState.enabled -or $bridgeState.configured.claude -or $bridgeState.configured.codex -or $bridgeState.configured.opencode) { return @{ok=$false;message='Disconnect the agents in this folder first.'} }
   }
   $meta.projects=@($meta.projects | Where-Object { !($_.source -eq 'user' -and $_.cwd -eq $q.cwd) })
   Save-Meta

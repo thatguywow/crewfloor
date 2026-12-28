@@ -1391,6 +1391,7 @@ try {
           }
           cliStatus = @{ claude = $readiness.claude.status; codex = $readiness.codex.status }
           readiness = $readiness
+          openCode = (Test-OpenCode)
           lastHook = $lastHook
         } -Depth 7 -Compress
       } elseif ($path -eq '/cmd') {

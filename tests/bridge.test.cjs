@@ -132,13 +132,13 @@ function checkManualSetup(s,toml) {
   const pasted=toml+shown.codex.trimEnd().replaceAll('\n','\r\n');
   fs.writeFileSync(file('.codex/config.toml'),pasted);
   fs.writeFileSync(file('.mcp.json'),shown.claude);
-  assert.deepEqual(run('list').configured,{claude:true,codex:true,wake:false},'recognize both manual snippets before opt-in');
+  assert.deepEqual(run('list').configured,{claude:true,codex:true,opencode:false,wake:false},'recognize both manual snippets before opt-in');
   assert.equal(run('list').enabled,false);
   assert.deepEqual(run('connect').changed,['.claude/settings.local.json'],'no duplicate or rewrite after manual setup');
   assert.equal(text('.codex/config.toml'),pasted);
   run('disconnect');
   assert.equal(text('.codex/config.toml'),toml,'disconnect preserves the pre-existing settings');
-  assert.deepEqual(run('list').configured,{claude:false,codex:false,wake:false});
+  assert.deepEqual(run('list').configured,{claude:false,codex:false,opencode:false,wake:false});
 }
 
 function connecting() {
@@ -148,7 +148,7 @@ function connecting() {
   const git=(...a)=>spawnSync('git',['-C',cwd,...a],{encoding:'utf8'});
   git('init','-q');
   const run=op=>s.user(op,{},cwd);
-  assert.deepEqual(run('list').configured,{claude:false,codex:false,wake:false});
+  assert.deepEqual(run('list').configured,{claude:false,codex:false,opencode:false,wake:false});
   assert.deepEqual(run('connect').changed.sort(),['.claude/settings.local.json','.codex/config.toml','.mcp.json']);
   let state=run('list');
   assert(state.enabled && state.configured.claude && state.configured.codex);
@@ -480,7 +480,7 @@ function panel() {
   assert(from>=0 && to>from);
   const say=vm.runInNewContext(code.slice(from,to)+'\nconnectionText');
   // Agents check in every few seconds. Unless something visible changes, the panel must not redraw.
-  const html=vm.runInNewContext('const providerName=s=>s,esc=s=>String(s),fmtTime=String,connectNote="";'+code.slice(code.indexOf('const wakeNote'),code.indexOf('// Where a new task'))+code.slice(code.indexOf('const taskText'),code.indexOf('// Keeps an open panel current'))
+  const html=vm.runInNewContext('const providerName=s=>s,esc=s=>String(s),fmtTime=String,connectNote="";'+code.slice(code.indexOf('const allAgents'),code.indexOf('// Where a new task'))+code.slice(code.indexOf('const taskText'),code.indexOf('// Keeps an open panel current'))
     +code.slice(code.indexOf('const isLinked'),code.indexOf('function showBridge'))+'\nbridgeHtml');
   const state={enabled:true,configured:{codex:true,claude:true},seen:{codex:60000,claude:60000},listening:{},tasks:[]};
   assert.equal(html(state),html({...state,seen:{codex:95000,claude:61000}}));
@@ -494,6 +494,16 @@ function panel() {
   assert.match(html({...upToDate,standby:'always'}),/press Stop in Codex first/);
   assert.doesNotMatch(html({...upToDate,enabled:false}),/standby|bridgeWake/);
   const started=vm.runInNewContext('const providerName=s=>s;'+code.slice(code.indexOf('function startedText'),code.indexOf('\n}\n',code.indexOf('function startedText'))+3)+'\nstartedText');
+  // Three agents: one line each, every pair to choose from, and no approval for an agent Crewfloor cannot start.
+  const crew=['codex','claude','opencode'], three={...upToDate,crew,configured:{codex:true,claude:true,opencode:true,wake:true}};
+  assert.equal(crew.filter(s=>html(three).includes(`<b>${s}</b>`)).length,3); assert.match(html(three),/Agents here: codex, claude and opencode/); assert.match(html(three),/claude and opencode always listen in/);
+  assert.match(html({...three,configured:{...three.configured,opencode:false}}),/id="bridgeConnect"/);
+  const pairs=vm.runInNewContext('const providerName=s=>s;'+code.slice(code.indexOf('const allAgents'),code.indexOf('const wakeNote'))+'\npairOptions');
+  assert.deepEqual([pairs(crew),pairs(['codex','claude'])].map(t=>[...t.matchAll(/value="([^"]+)"/g)].map(m=>m[1])),[['claude:codex','claude:opencode','codex:claude','codex:opencode','opencode:codex','opencode:claude'],['claude:codex','codex:claude']]);
+  const alone={...three,crew:['claude','opencode'],configured:{claude:true,opencode:true,codex:false,wake:true}};
+  assert.doesNotMatch(html(alone),/id="standby"|bridgeConnect|<b>codex/);
+  const job={title:'t',lead:'claude',worker:'opencode',state:'offered',waiting_for:'opencode'};
+  assert.doesNotMatch(html({...three,tasks:[job]}),/data-approve/); assert.match(html({...three,tasks:[{...job,state:'submitted',waiting_for:'claude'}]}),/data-approve/);
   assert.match(started({worker:'codex',heard:true}),/listening and takes it now/);
   assert.match(started({worker:'codex',heard:false}),/when its current turn ends\. If it is idle, send it any message once/);
   assert.doesNotMatch(html({...state,enabled:false}),/last used|Listening|Remind/);

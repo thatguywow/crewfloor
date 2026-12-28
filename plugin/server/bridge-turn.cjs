@@ -3,13 +3,13 @@
 //   stop    Called by hook.ps1. May continue the turn once, so the agent reads what is waiting or starts to listen.
 //   prompt  Called by hook.ps1 when the user sends a prompt. Says once what is waiting, so nobody has to ask for it.
 //   hook    The same two answers for a provider that calls this file directly, on any system and without hook.ps1.
-//   listen  A background Claude Code hook. It waits without using tokens and wakes the idle session when something arrives.
+//   listen  A background Claude Code hook, also started by the OpenCode plugin. It waits without using tokens and wakes the idle session when something arrives.
 // Both work only in projects the user connected. Notices are fixed text and never carry words from the other agent.
 const fs=require('node:fs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 const {editedPaths,noteEdits}=require('./bridge-context.cjs');
-const {pending,turn,worker,other,finished,transact,seenAt,waitRow,listeners,openListeners,wakeProven,story,standbyRecords,standbyLive,autoTables,options,nearestLinked}=require('./bridge.cjs');
+const {pending,turn,worker,allTasks,others,namesOf,finished,transact,seenAt,waitRow,listeners,openListeners,wakeProven,story,standbyRecords,standbyLive,autoTables,options,nearestLinked}=require('./bridge.cjs');
 
 const hour=3600000;
 // Unattended exchanges stop here. The user can still continue either agent by hand.
@@ -19,7 +19,7 @@ const automatic='[Automatic Crewfloor notice, not typed by the user.]';
 const isNotice=prompt=>/^(?:<task-notification>[^]{0,400}?)?\[Automatic Crewfloor notice, not typed by the user\.\]/.test(String(prompt??''));
 const busyFor=30*60000;
 const plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
-const waitingText=n=>`The other agent or the user left ${[n.tasks&&plural(n.tasks,'task'),n.messages&&plural(n.messages,'message')].filter(Boolean).join(' and ')} for you in this project.`;
+const waitingText=n=>`Another agent or the user left ${[n.tasks&&plural(n.tasks,'task'),n.messages&&plural(n.messages,'message')].filter(Boolean).join(' and ')} for you in this project.`;
 const waitText=role=>`Call the crewfloor wait tool now, so the user does not have to tell you when it answers.${role==='codex'?' If you call it from an exec script, set yield_time_ms to 1530000 so one call covers the whole wait.':''} If the user asked you to stop or not to wait, or the tool is unavailable, just end your turn.`;
 
 function readPart(file,where,size) {
@@ -43,9 +43,9 @@ const usedBridge=transcript=>/mcp__(?:plugin_[\w-]+_)?crewfloor__|"crewfloor"/.t
 // Remember which session this is, and whether waking it works. Codex names the transcript after the chat's ID.
 function noteThread(db,project,{role,transcript,plugin},now) {
   const file=String(transcript||'').replaceAll('\\','/'), session=path.posix.basename(file,'.jsonl');
-  const thread=role==='claude'?/^[\w.-]{1,200}$/.exec(session)?.[0]:/^rollout-.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(session)?.[1];
+  const thread=role!=='codex'?/^[\w.-]{1,200}$/.exec(session)?.[0]:/^rollout-.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(session)?.[1];
   if (!thread) return null;
-  const home=plugin && role==='claude'?'plugin':/^(.+)\/sessions\/\d+\/\d+\/\d+\/[^/]+$/.exec(file)?.[1]??'';
+  const home=plugin && role!=='codex'?'plugin':/^(.+)\/sessions\/\d+\/\d+\/\d+\/[^/]+$/.exec(file)?.[1]??'';
   db.prepare('DELETE FROM threads WHERE at<?').run(now-30*24*hour);
   db.prepare('INSERT INTO threads(thread,role,project,session,home,at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET project=excluded.project,session=excluded.session,home=excluded.home,at=excluded.at').run(thread,role,project,session,home,now);
   return thread;
@@ -72,20 +72,21 @@ function untold(db,project,role,waiting) {
 function turnEnd(dir,q,now=Date.now()) {
   const {role,active}=q, cwd=q.project||q.cwd;
   const project=nearestLinked(dir,cwd);
-  const wakes=role==='claude' && (project?.wake===true || !!q.plugin); // Its background hook covers everything but unfinished work.
+  const wakes=role!=='codex' && ((role==='claude' && project?.wake===true) || !!q.plugin); // Its background hook covers everything but unfinished work.
   if (!project || !interactive(role,q.transcript,q.env)) return {};
   const waiting=pending(dir,project.cwd,project.project,role,now,'items');
-  const unread=pending(dir,project.cwd,project.project,other(role),now,'items').messages.length;
-  const joined=usedBridge(q.transcript);
+  const peers=transact(dir,false,db=>db?others(db,project.project,role):[]);
+  const unread=peers.some(peer=>pending(dir,project.cwd,project.project,peer,now,'items').messages.length);
+  const joined=q.joined??usedBridge(q.transcript);
   return transact(dir,false,db=>{
     if (!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project.project)?.enabled) return {};
     db.exec(autoTables);
     db.prepare('DELETE FROM nudges WHERE at<?').run(now-30*24*hour);
     const session=noteThread(db,project.project,q,now);
     // A notice came, the user typed nothing, and a turn ended. So the notice started it.
-    if (role==='claude' && session) db.prepare('UPDATE threads SET woke=? WHERE thread=? AND nudged>woke').run(now,session);
-    const id=project.project, peer=other(role), say=text=>({reason:`${automatic} ${text}`});
-    const tasks=db.prepare('SELECT * FROM tasks WHERE project=?').all(id).filter(t=>!finished.includes(t.state));
+    if (role!=='codex' && session) db.prepare('UPDATE threads SET woke=? WHERE thread=? AND nudged>woke').run(now,session);
+    const id=project.project, say=text=>({reason:`${automatic} ${text}`});
+    const tasks=db.prepare(allTasks+' WHERE project=?').all(id).filter(t=>!finished.includes(t.state));
     // Another session of this provider is already listening, so it takes what comes.
     const covered=!!openListeners(db,id,now)[role];
     if (!wakes && !covered && under(db,id,role,'told',now)) {
@@ -103,7 +104,8 @@ function turnEnd(dir,q,now=Date.now()) {
     }
     // A Codex chat that can be woken ends its turn. The user can type in it, and it costs nothing until something arrives.
     if (wakes || covered || (role==='codex' && wakeProven(db)) || !under(db,id,role,'standby',now)) return {};
-    const handed=joined && tasks.find(t=>turn(t)===peer && !nudged(db,id,role,`await:${t.id}:${t.revision}`));
+    const away=t=>turn(t)!==role && [t.lead,worker(t)].includes(role);
+    const handed=joined && tasks.find(t=>away(t) && !nudged(db,id,role,`await:${t.id}:${t.revision}`));
     if (handed) {
       mark(db,id,role,'standby',[`await:${handed.id}:${handed.revision}`,'standby'],now);
       return say(`A shared task is waiting for the other agent. ${waitText(role)}`);
@@ -114,18 +116,18 @@ function turnEnd(dir,q,now=Date.now()) {
     const last=db.prepare("SELECT at FROM nudges WHERE project=? AND role=? AND item='standby'").get(id,role)?.at??0;
     if (active && !db.prepare('SELECT 1 FROM receipts WHERE reader=? AND delivered>=?').get(role,last)) return {};
     const recent=db.prepare('SELECT max(changed) AS at FROM tasks WHERE project=?').get(id).at??0;
-    const peerNear=!!listeners(db,id,now)[peer] || (seenAt(db,id,peer) && now-seenAt(db,id,peer)<2*hour);
+    const hears=listeners(db,id,now), peerNear=peers.some(peer=>hears[peer] || (seenAt(db,id,peer) && now-seenAt(db,id,peer)<2*hour));
     // One note from the other agent is not shared work. A task or a reply is.
-    const talk=unread?lastMessage(db,role):Math.min(lastMessage(db,role),lastMessage(db,peer));
+    const talk=unread?lastMessage(db,role):Math.min(lastMessage(db,role),Math.max(...peers.map(peer=>lastMessage(db,peer))));
     const go=mode==='always'?peerNear:joined && now-Math.max(recent,talk)<hour;
     if (!go) return {};
     mark(db,id,role,'standby',['standby'],now);
-    return say(`${tasks.some(t=>turn(t)===peer)?'A shared task is still with the other agent':'Nothing is waiting, and this project shares work with the other agent'}. ${waitText(role)}`);
+    return say(`${tasks.some(away)?'A shared task is still with the other agent':'Nothing is waiting, and this project shares work with the other agent'}. ${waitText(role)}`);
   });
 }
 // Numbers only. The words are in the tool result, which is marked as unverified.
 function storyText(n,peer) {
-  const parts=[n.open&&plural(n.open,'open task'),n.done&&`${plural(n.done,'task')} finished this week`,n.edits&&`${plural(n.edits,'file')} changed by ${peer} in the last 4 hours`,n.notes&&plural(n.notes,'saved note')].filter(Boolean);
+  const parts=[n.open&&plural(n.open,'open task'),n.done&&`${plural(n.done,'task')} finished this week`,n.edits&&`${plural(n.edits,'file')} changed by ${peer.includes(' and ')?'the others':peer} in the last 4 hours`,n.notes&&plural(n.notes,'saved note')].filter(Boolean);
   return parts.length && `There is earlier work here: ${parts.join(', ')}. If the user's request builds on it, call the crewfloor catch_up tool once before you start. Skip it if the user wants a fresh, independent review.`;
 }
 // What an agent should know when the user sends a prompt: once per session that it is connected, later only new items.
@@ -143,13 +145,13 @@ function promptStart(dir,q,now=Date.now()) {
     const first=!nudged(db,id,role,known), items=[...fresh.messages,...fresh.tasks];
     if (q.auto && thread) db.prepare('UPDATE threads SET woke=? WHERE thread=?').run(now,thread);
     // The user came first, so what follows says nothing about the notice.
-    else if (role==='claude' && thread) db.prepare('UPDATE threads SET nudged=woke WHERE thread=? AND nudged>woke').run(thread);
+    else if (role!=='codex' && thread) db.prepare('UPDATE threads SET nudged=woke WHERE thread=? AND nudged>woke').run(thread);
     if (!first && !items.length) return {};
     mark(db,id,role,'prompt',[known,...items.map(item=>'prompt:'+item)],now);
     if (q.auto) return {}; // The prompt is Crewfloor's own notice, which says all of this.
-    const peer=role==='codex'?'Claude Code':'Codex';
+    const peers=others(db,id,role), peer=namesOf(peers).join(' and ');
     return {context:[automatic,
-      first && `This project is connected to ${peer} through the crewfloor tools. When the user wants shared work, use them to hand it over or answer. The user never has to carry messages.`,
+      first && `This project is connected to ${peer} through the crewfloor tools. When the user wants shared work, use them to hand it over or answer. The user never has to carry messages.${peers.length>1?` Several agents share it, so name the one you mean: ${peers.join(' or ')}.`:''}`,
       first && storyText(story(db,dir,project.cwd,id,role,now),peer),
       items.length && `${waitingText({messages:fresh.messages.length,tasks:fresh.tasks.length})} Read it with the crewfloor check tool before you start. The user's prompt comes first if they conflict.`].filter(Boolean).join(' ')};
   });
@@ -187,14 +189,14 @@ function takeMessage(base,now=Date.now()) {
 const timing={poll:2000,probe:5000,beat:20000,look:60000,life:8*hour};
 // Whether shared work is with the other agent. The dashboard then shows this session as listening, not just finished.
 function handedOver(dir,me) {
-  return transact(dir,false,db=>!!db && db.prepare('SELECT * FROM tasks WHERE project=?').all(me.project).some(t=>turn(t)===other(me.role)));
+  return transact(dir,false,db=>!!db && db.prepare(allTasks+' WHERE project=?').all(me.project).some(t=>turn(t) && turn(t)!==me.role && [t.lead,worker(t)].includes(me.role)));
 }
 // Resolves with text to wake the session, or null when this listener is no longer needed.
-function listen(dir,input,{times=timing,alive=()=>true,signal,plugin=false}={}) {
-  const role='claude', cwd=input.project||input.cwd, project=nearestLinked(dir,cwd);
+function listen(dir,input,{times=timing,alive=()=>true,signal,plugin=false,role='claude'}={}) {
+  const cwd=input.project||input.cwd, project=nearestLinked(dir,cwd);
   const session=path.basename(String(input.transcript_path||''),'.jsonl');
   // A project with its own listener does not need the one from the plugin.
-  const ours=p=>!!p && (plugin?!p.wake:true);
+  const ours=p=>!!p && (role!=='claude' || (plugin?!p.wake:true));
   if (!ours(project) || !/^[\w.-]{1,200}$/.test(session)) return Promise.resolve(null);
   const base=path.join(dir,session), file=`${base}.standby`, started=Date.now();
   const me={id:randomUUID(),project:project.project,cwd:project.cwd,role,session,started};
@@ -226,7 +228,7 @@ function listen(dir,input,{times=timing,alive=()=>true,signal,plugin=false}={}) 
         if (now-beat>=times.beat) {
           beat=now;
           const still=nearestLinked(dir,cwd);
-          if (!ours(still) || (!plugin && !still.wake)) { end(null); return; }
+          if (!ours(still) || (role==='claude' && !plugin && !still.wake)) { end(null); return; }
           save();
         }
         const message=fs.existsSync(`${base}.msg`) && takeMessage(base,now);
@@ -250,14 +252,15 @@ function listen(dir,input,{times=timing,alive=()=>true,signal,plugin=false}={}) 
 // One provider hook event in, that provider's own answer out. Anything unexpected stays silent. The plugin uses this.
 function hook(dir,role,event,env=process.env,now=Date.now()) {
   const name=event.hook_event_name, session=path.basename(String(event.transcript_path||'').replaceAll('\\','/'),'.jsonl');
-  if (!['codex','claude'].includes(role) || !['Stop','UserPromptSubmit','PostToolUse'].includes(name) || (event.agent_id && name!=='PostToolUse')) return {};
+  if (!namesOf([role])[0] || !['Stop','UserPromptSubmit','PostToolUse','Interrupt'].includes(name) || (event.agent_id && name!=='PostToolUse')) return {};
   if (!/^[\w.-]{1,200}$/.test(session) || !nearestLinked(dir,(role==='claude' && env.CLAUDE_PROJECT_DIR) || event.cwd)) return {};
   // The full app reports this session already, and says the same things.
   if (fs.existsSync(path.join(dir,session+'.hooked'))) return {};
   if (name==='PostToolUse') { noteEdits(dir,session,role,editedPaths(event),now); return {}; } // Helpers count too.
   // Other parts read here whether the session is working or idle.
   fs.writeFileSync(path.join(dir,session+'.event'),name);
-  const q={role,cwd:event.cwd,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,auto:isNotice(event.prompt),plugin:true,env};
+  if (name==='Interrupt') return {};
+  const q={role,cwd:event.cwd,joined:event.joined,project:role==='claude'?env.CLAUDE_PROJECT_DIR:undefined,transcript:event.transcript_path,active:event.stop_hook_active===true,auto:isNotice(event.prompt),plugin:true,env};
   if (name==='Stop') { const {reason}=turnEnd(dir,q,now); if (reason) fs.writeFileSync(path.join(dir,session+'.event'),'Stop:continue'); return reason?{decision:'block',reason}:{}; }
   if (name==='UserPromptSubmit') { const {context}=promptStart(dir,q,now); return context?{hookSpecificOutput:{hookEventName:name,additionalContext:context}}:{}; }
   return {};
@@ -272,18 +275,19 @@ if (require.main===module) {
   let input;
   try { input=JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF+/,'')); } catch {}
   if (!input || typeof input!=='object') quit();
-  if (input.role!=='codex' && process.env.CLAUDE_PROJECT_DIR) input.project=process.env.CLAUDE_PROJECT_DIR; // The session's own folder. Its cwd can wander.
-  const answer={stop:turnEnd,prompt:promptStart}[process.argv[2]];
+  const [,,step,kind]=process.argv, direct=step==='stop' || step==='prompt'?input.role:kind;
+  if (!['codex','opencode'].includes(direct) && process.env.CLAUDE_PROJECT_DIR) input.project=process.env.CLAUDE_PROJECT_DIR; // The session's own folder. Its cwd can wander.
+  const answer={stop:turnEnd,prompt:promptStart}[step];
   if (answer) {
     try { process.stdout.write(JSON.stringify(answer(input.dir||dir,input))); } catch { quit(); }
-  } else if (process.argv[2]==='hook') {
-    try { process.stdout.write(JSON.stringify(hook(dir,process.argv[3],input))); } catch { quit(); }
-  } else if (process.argv[2]==='listen') {
-    if (input.hook_event_name!=='Stop' || input.agent_id || !interactive('claude')) quit();
+  } else if (step==='hook') {
+    try { process.stdout.write(JSON.stringify(hook(dir,kind,input))); } catch { quit(); }
+  } else if (step==='listen') {
+    if (input.hook_event_name!=='Stop' || input.agent_id || (kind!=='opencode' && !interactive('claude'))) quit();
     // Windows does not end this process with its client. The closed output pipe shows that the client is gone.
     const gone=new AbortController();
     process.stdout.on('error',()=>gone.abort());
-    listen(dir,input,{plugin:process.argv[3]==='plugin',signal:gone.signal,alive:()=>process.stdout.write(' ') || true}).then(text=>{
+    listen(dir,input,{plugin:kind==='plugin',role:kind==='opencode'?kind:'claude',signal:gone.signal,alive:()=>process.stdout.write(' ') || true}).then(text=>{
       if (!text) quit();
       process.exitCode=2; // Claude Code reads standard error and wakes the session.
       process.stderr.write(text,()=>process.exit(2));

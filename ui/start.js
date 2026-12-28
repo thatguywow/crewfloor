@@ -31,6 +31,7 @@ async function poll() {
         if (j.rules) rules = j.rules;
         if (j.clis) clis = j.clis;
         cliStatus = j.cliStatus||{};
+        openCode = !!j.openCode;
         Object.assign(readiness,j.readiness);
         if (!$('#hire').hidden) updateCliWarn();
         if (j.version) $('#ver').textContent = 'v' + j.version;
