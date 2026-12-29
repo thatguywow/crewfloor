@@ -449,6 +449,6 @@ console.log(memory(dir,{op:'list',cwd},Date.now()+days*864e5).notes.length);
     $proc.Dispose()
   }
   if ((Split-Path $box -Leaf) -match '^CrewfloorInterop-[a-f0-9]{32}$' -and (Test-Path -LiteralPath $box) -and (Resolve-Path -LiteralPath $box).Path -eq $box) {
-    Remove-Item -LiteralPath $box -Recurse -Force
+    Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction Continue # Never hides why the suite stopped.
   }
 }

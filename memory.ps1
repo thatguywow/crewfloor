@@ -1,5 +1,7 @@
 # Shared by project memory and the agent bridge. Script is a fixed name, never a request value.
-$workerLimit=2500 # Milliseconds. The dashboard waits for the answer.
+# Milliseconds. Agents often keep a PC busy, and then only starting Node takes a second.
+$workerLimit=10000 # Something the user opened or clicked.
+$pollLimit=2500 # The dashboard's own checks. They hold up everything else and come again.
 function Invoke-NodeWorker($script,$label,$q,$limit=$workerLimit) {
   $node=Find-Node
   if (!$node) { return @{ok=$false;message="$label requires Node 24 with SQLite support."} }
@@ -24,7 +26,7 @@ function Invoke-NodeWorker($script,$label,$q,$limit=$workerLimit) {
     $proc.StandardInput.Close()
     if (!$proc.WaitForExit($limit)) {
       try { $proc.Kill() } catch {}
-      return @{ok=$false;message="$label timed out. Refresh before retrying."}
+      return @{ok=$false;message="$label timed out. Check whether it worked before you try again."}
     }
     if ($proc.ExitCode -ne 0) { throw 'Worker failed' }
     return ($output.Result | ConvertFrom-Json -ErrorAction Stop)

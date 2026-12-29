@@ -98,7 +98,8 @@ function open(dir,create) {
   const db=new DatabaseSync(file);
   db.dir=dir;
   try {
-    db.exec('PRAGMA busy_timeout=2000; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;');
+    // On a PC that agents keep busy, whoever holds the store can take seconds to finish.
+    db.exec('PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;');
     return db;
   } catch (error) { db.close(); throw error; }
 }
@@ -253,6 +254,12 @@ function options(db,project) {
   const known=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='options'").get() && db.prepare('SELECT standby FROM options WHERE project=?').get(project)?.standby;
   return {standby:standbyModes.includes(known)?known:'shared'};
 }
+// Who leads by default. The user picks it with or without a task, and the agents are told once. Separate table, as above.
+const leadsTable='CREATE TABLE IF NOT EXISTS leads (project TEXT PRIMARY KEY, lead TEXT NOT NULL, at INTEGER NOT NULL) STRICT';
+function leadOf(db,project) {
+  const chosen=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='leads'").get() && db.prepare('SELECT lead,at FROM leads WHERE project=?').get(project);
+  return chosen && crewOf(db,project).includes(chosen.lead)?chosen:null;
+}
 // Hooks run in every project. This short list lets them leave unconnected ones at once, without opening the store.
 // A Claude Code session hears the others after its turn through a hook in the project, or through the plugin. OpenCode always uses a plugin.
 const canListen=(db,project,role,now)=>(role==='claude' && !!linked(db.dir).find(p=>p.project===project)?.wake)
@@ -334,11 +341,11 @@ function catchUp(dir,cwd,project,now) {
 function agent(dir,cwd,role,op,q={},now=Date.now()) {
   need(roles.includes(role),`Start the bridge with one of these roles: ${roles.join(', ')}.`);
   const project=projectKey(cwd);
-  const {enabled,crew}=transact(dir,false,db=>({enabled:!!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled,crew:db?crewOf(db,project):usualCrew}));
+  const {enabled,crew,lead}=transact(dir,false,db=>({enabled:!!db?.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled,crew:db?crewOf(db,project):usualCrew,lead:db?leadOf(db,project)?.lead:null}));
   // Proof that a client of this role loaded the server for this project.
   if (enabled && crew.includes(role)) transact(dir,false,db=>db.prepare('INSERT INTO seen VALUES(?,?,?) ON CONFLICT DO UPDATE SET at=excluded.at').run(project,role,now));
   if (op==='hello') { if (enabled && !linked(dir).some(p=>p.project===project)) syncLinked(dir); return {}; }
-  if (op==='status') return {project:cwd,role,enabled,...enabled?{agents:crew}:{}};
+  if (op==='status') return {project:cwd,role,enabled,...enabled?{agents:crew,...lead?{usual_lead:lead}:{}}:{}};
   need(enabled,'The user has not turned on the agent bridge for this project. Ask them to choose Projects, Bridge, then Connect in Crewfloor.');
   need(crew.includes(role),`${agentNames[role]} is not one of the agents the user connected in this project.`);
 
@@ -567,7 +574,7 @@ function office(dir,q,now=Date.now()) {
       const seen=Object.fromEntries(db.prepare('SELECT role,at FROM seen WHERE project=?').all(project).map(r=>[r.role,r.at]));
       // Silence is only a hint. Long-running work may not touch the bridge.
       // Keep it separate from reminder eligibility: the worker already accepted.
-      return {enabled,configured:connection,listeningUntil,seen,standby:options(db,project).standby,crew:crewOf(db,project),
+      return {enabled,configured:connection,listeningUntil,seen,standby:options(db,project).standby,crew:crewOf(db,project),lead:leadOf(db,project)?.lead??null,
         listening:Object.fromEntries(Object.keys(listeningUntil).map(role=>[role,true])),
         tasks:db.prepare(`${allTasks} WHERE project=? ORDER BY state IN ('approved','declined','cancelled'),changed DESC LIMIT 20`).all(project).map(t=>({...view(db,t,true),
           quietWorker:enabled && t.state==='working' && !listeningUntil[worker(t)]
@@ -587,6 +594,10 @@ function office(dir,q,now=Date.now()) {
       // Written by the user in the dashboard, so neither agent is its author. The worker is told first.
       need(db.prepare('SELECT enabled FROM projects WHERE project=?').get(project)?.enabled,'Connect this project first.');
       need(crewOf(db,project).includes(q.lead),'Choose who leads.');
+      db.exec(leadsTable);
+      db.prepare('INSERT INTO leads VALUES(?,?,?) ON CONFLICT DO UPDATE SET lead=excluded.lead,at=excluded.at WHERE lead<>excluded.lead').run(project,q.lead,now);
+      // Without a task, the agents only learn who leads. Nobody is woken and nothing is used.
+      if (q.brief===undefined || (typeof q.brief==='string' && !q.brief.trim())) return {lead:q.lead,helpers:others(db,project,q.lead),heard:!!listeners(db,project,now)[q.lead]};
       const brief=text(q.brief,limits.brief,'what they should work on');
       const line=brief.split('\n')[0].trim();
       const title=line.length>limits.title?line.slice(0,limits.title-1).trimEnd()+'…':line, helpers=others(db,project,q.lead);
@@ -686,7 +697,7 @@ function setup(role,cwd,script) {
 
 module.exports={agent,office,setup,safe,limits,BridgeError,
   // Shared with bridge-turn.cjs. Not reachable through the agent tools.
-  pending,turn,worker,allTasks,others,namesOf,crewOf,finished,transact,seenAt,waitRow,listeners,openListeners,idleCodex,wakeProven,threadProject,story,standbyRecords,standbyLive,autoTables,options,nearestLinked,syncLinked};
+  pending,turn,worker,allTasks,others,namesOf,crewOf,finished,transact,seenAt,waitRow,listeners,openListeners,idleCodex,wakeProven,threadProject,story,standbyRecords,standbyLive,autoTables,options,leadOf,nearestLinked,syncLinked};
 if (require.main===module) {
   const [op,role,...more]=process.argv.slice(2);
   try {

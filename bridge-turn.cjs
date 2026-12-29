@@ -9,7 +9,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 const {editedPaths,noteEdits}=require('./bridge-context.cjs');
-const {pending,turn,worker,allTasks,others,namesOf,finished,transact,seenAt,waitRow,listeners,openListeners,wakeProven,story,standbyRecords,standbyLive,autoTables,options,nearestLinked}=require('./bridge.cjs');
+const {pending,turn,worker,allTasks,others,namesOf,finished,transact,seenAt,waitRow,listeners,openListeners,wakeProven,story,standbyRecords,standbyLive,autoTables,options,leadOf,nearestLinked}=require('./bridge.cjs');
 
 const hour=3600000;
 // Unattended exchanges stop here. The user can still continue either agent by hand.
@@ -148,16 +148,20 @@ function promptStart(dir,q,now=Date.now()) {
     db.exec(autoTables);
     const id=project.project, known=`session:${session}`, thread=noteThread(db,id,q,now);
     const fresh=Object.fromEntries(Object.entries(waiting).map(([kind,list])=>[kind,list.filter(item=>!nudged(db,id,role,'prompt:'+item))]));
+    const chosen=leadOf(db,id), lead=chosen?.lead, told=`lead:${session}:${lead}:${chosen?.at}`;
+    const led=lead && !q.auto && !nudged(db,id,role,told); // Crewfloor's own notice does not say who leads.
     const first=!nudged(db,id,role,known), items=[...fresh.messages,...fresh.tasks];
     if (q.auto && thread) db.prepare('UPDATE threads SET woke=? WHERE thread=?').run(now,thread);
     // The user came first, so what follows says nothing about the notice.
     else if (role!=='codex' && thread) db.prepare('UPDATE threads SET nudged=woke WHERE thread=? AND nudged>woke').run(thread);
-    if (!first && !items.length) return {};
-    mark(db,id,role,'prompt',[known,...items.map(item=>'prompt:'+item)],now);
+    if (!first && !items.length && !led) return {};
+    mark(db,id,role,'prompt',[known,...led?[told]:[],...items.map(item=>'prompt:'+item)],now);
     if (q.auto) return {}; // The prompt is Crewfloor's own notice, which says all of this.
     const peers=others(db,id,role), peer=namesOf(peers).join(' and ');
     return {context:[automatic,
       first && `This project is connected to ${peer} through the crewfloor tools. When the user wants shared work, use them to hand it over or answer. The user never has to carry messages.${peers.length>1?` Several agents share it, so name the one you mean: ${peers.join(' or ')}.`:''}`,
+      led && (lead===role?`The user chose you to lead here. When a request is big enough to share, give ${peer} a part with create_task and review what comes back. Do small things yourself.`
+        :`The user chose ${namesOf([lead])[0]} to lead here. Its tasks reach you by themselves. Work the user gives you directly stays yours.`),
       first && storyText(story(db,dir,project.cwd,id,role,now),peer),
       items.length && `${waitingText({messages:fresh.messages.length,tasks:fresh.tasks.length})} Read it with the crewfloor check tool before you start. The user's prompt comes first if they conflict.`].filter(Boolean).join(' ')};
   });

@@ -166,6 +166,24 @@ function leadsBoth() {
   assert.match(end(),/no agent works on/); assert.doesNotMatch(end(),/no agent works on/);
 }
 
+// The user can choose who leads without a task. Agents learn it once with the next prompt, and nobody is woken.
+function leadsWithoutTask() {
+  const {promptStart}=require('../bridge-turn.cjs'), s=store('calm'); s.user('enable',{agents:all});
+  const says=(role,file)=>promptStart(s.dir,{role,cwd:s.cwd,transcript:file,plugin:true},++time).context||'';
+  assert.doesNotMatch(says('opencode','ses_a.jsonl'),/to lead here/); assert.equal(s.user('list').lead,null);
+  for (const brief of [undefined,'','  \n ']) assert.deepEqual(s.user('start',{lead:'claude',worker:'all',brief}),{lead:'claude',helpers:['codex','opencode'],heard:false});
+  assert.deepEqual([s.user('list').lead,s.user('list').tasks.length,s.as('codex','status').usual_lead],['claude',0,'claude']);
+  for (const role of all) assert(!s.as(role,'ready').ready,'nobody is woken');
+  const told=says('opencode','ses_a.jsonl'); assert.match(told,/chose Claude Code to lead here/); assert.doesNotMatch(told,/is connected to/); assert.equal(says('opencode','ses_a.jsonl'),'');
+  s.user('start',{lead:'opencode',worker:'all',brief:''}); assert.match(says('opencode','ses_a.jsonl'),/chose you to lead here/);
+  time++; s.user('start',{lead:'claude',worker:'all'}); s.user('start',{lead:'claude',worker:'all'});
+  assert.deepEqual(promptStart(s.dir,{role:'opencode',cwd:s.cwd,transcript:'ses_a.jsonl',plugin:true,auto:true},++time),{},'a notice does not count as told');
+  assert.match(says('opencode','ses_a.jsonl'),/chose Claude Code to lead/,'choosing an earlier lead again is told again'); assert.equal(says('opencode','ses_a.jsonl'),'');
+  assert.throws(()=>s.user('start',{lead:'nobody',brief:''}),/Choose who leads/); assert.throws(()=>s.user('start',{lead:'claude',brief:7}));
+  s.user('start',{lead:'opencode',worker:'all'}); s.user('connect',{agents:['codex','claude']}); assert.equal(s.user('list').lead,null,'an agent that left does not lead');
+  s.user('start',{lead:'codex',worker:'claude',brief:'Do it'}); assert.equal(s.user('list').lead,'codex','a task sets it too');
+}
+
 function warnsOthers() {
   const dir=path.join(tmp,'shared','.agent-office'), one=store('one',dir), two=store('two',dir);
   one.user('connect');
@@ -265,7 +283,7 @@ async function plugin() {
 
 (async()=>{
   try {
-    carriedOver(); threeAgents(); leadsBoth(); warnsOthers(); protocol(); await plugin();
+    carriedOver(); threeAgents(); leadsBoth(); leadsWithoutTask(); warnsOthers(); protocol(); await plugin();
     console.log('Passed carrying tasks over, three agents in every pair, one leading both others, connection files, wording and the OpenCode plugin with real child processes.');
   } catch (error) { console.error(error); process.exitCode=1; }
   finally { await wait(300); fs.rmSync(tmp,{recursive:true,force:true,maxRetries:20,retryDelay:300}); process.exit(); }

@@ -370,7 +370,7 @@ function started(lead) {
   const s=store('start-'+lead), worker=other(lead);
   assert.throws(()=>s.user('start',{lead,brief:'x'}),/Connect|Turn on/);
   s.user('enable');
-  for (const bad of [{lead:'gemini',brief:'x'},{lead,brief:' '},{lead,brief:'x'.repeat(limits.brief+1)},{lead}]) assert.throws(()=>s.user('start',bad));
+  for (const bad of [{lead:'gemini',brief:'x'},{lead,brief:'x'.repeat(limits.brief+1)},{lead,brief:7}]) assert.throws(()=>s.user('start',bad));
   assert.deepEqual(s.user('start',{lead,brief:'Fix the header\nDetails'}),{worker,heard:false});
   const [t]=s.user('list').tasks;
   assert.deepEqual([t.title,t.brief,t.lead,t.worker,t.state,t.created_by,t.waiting_for],['Fix the header','Fix the header\nDetails',lead,worker,'offered','user',worker]);

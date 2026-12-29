@@ -209,7 +209,7 @@ try {
   function Run-LocalFixture($role) {
     $reply=Act @{action='localCheck';role=$role;cwd=$repo}
     Assert-Office $reply.ok "Local launch: $($reply.message)"
-    Assert-Office ($launches[0].process.WaitForExit(9000)) 'Local worker timed out'
+    Assert-Office ($launches[0].process.WaitForExit(30000)) 'Local worker timed out'
     Update-Launches $agents
     $v=$launches[0].view
     Assert-Office ($v.status -eq 'Report ready') "Local worker failed: $($v.hint)"
@@ -356,6 +356,7 @@ if ($body -match 'ONLY_IN_INFORMED') { 'includes history' }
 } finally {
   $resolved = (Resolve-Path -LiteralPath $testHome).Path
   if ($resolved -eq $testHome -and (Split-Path $resolved -Parent) -eq $temp.TrimEnd('\') -and (Split-Path $resolved -Leaf) -match '^agent-office-test-[0-9a-f]{32}$') {
-    Remove-Item -LiteralPath $resolved -Recurse -Force
+    # A check that is still ending can hold a file. That must not hide why the suite stopped.
+    for ($i=0;$i -lt 20 -and (Test-Path -LiteralPath $resolved);$i++) { Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath $resolved) { Start-Sleep -Milliseconds 250 } }
   }
 }

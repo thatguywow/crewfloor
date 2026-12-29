@@ -603,12 +603,12 @@ function Get-BridgeState($cwd) {
   $key = Get-FolderKey $cwd
   $seen = $bridgeSeen[$key]
   if (!$seen -or $now -ge $seen.next -or (!$seen.failed -and $seen.stamp -ne $changed.Ticks)) {
-    $reply = Invoke-NodeWorker 'bridge.cjs' 'Agent bridge' @{ op = 'list'; cwd = $cwd }
+    $reply = Invoke-NodeWorker 'bridge.cjs' 'Agent bridge' @{ op = 'list'; cwd = $cwd } $pollLimit
     if ($reply.ok -eq $true) {
       $seen = @{ key = $key; enabled = $reply.enabled -eq $true; until = $reply.listeningUntil; next = [DateTime]::UtcNow.AddSeconds(30) }
     } else {
       # Keep the last answer for one short retry. Each row still ends at its own time.
-      $seen = @{ key = $key; enabled = $seen.enabled; until = $seen.until; next = [DateTime]::UtcNow.AddSeconds(3); failed = $true }
+      $seen = @{ key = $key; enabled = $seen.enabled; until = $seen.until; next = [DateTime]::UtcNow.AddSeconds(10); failed = $true }
     }
     $seen.stamp = $changed.Ticks
     $bridgeSeen[$key] = $seen

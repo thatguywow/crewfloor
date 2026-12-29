@@ -44,6 +44,6 @@ try {
   Write-Host 'Passed memory command routing, isolated note storage, UTF-8 round trip and fresh review checks.'
 } finally {
   if ((Split-Path $testHome -Leaf) -match '^Crewfloor notes [a-f0-9]{32}$' -and (Resolve-Path -LiteralPath $testHome).Path -eq $testHome) {
-    Remove-Item -LiteralPath $testHome -Recurse -Force
+    Remove-Item -LiteralPath $testHome -Recurse -Force -ErrorAction Continue # Never hides why the suite stopped.
   }
 }

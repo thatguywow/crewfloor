@@ -189,7 +189,7 @@ The bridge gives both leads the same inbox as MCP tools and adds shared tasks. T
 2. Choose **Connect**. You can also do this under **Projects → Bridge**.
 3. Restart open sessions in that folder. Your provider may ask once whether to allow the `crewfloor` server.
 
-That is all. The agents are now ready for each other, without a task or instructions from you. Each one listens once you have written to it in this folder. Ask any of them to involve another in its own chat. If you prefer to start from the dashboard, open **Projects → Bridge**, write the goal, choose who leads and press **Start**.
+That is all. The agents are now ready for each other, without a task or instructions from you. Each one listens once you have written to it in this folder. Ask any of them to involve another in its own chat. If you prefer to start from the dashboard, open **Projects → Bridge**, choose who leads and press **Start**. With a goal, the work starts at once. Without one, the agents only learn who leads, each with your next message to it.
 
 After you connect a project, Setup shows what is left and confirms a step only when it has evidence. Starting Codex or Claude Code in the project counts, because each contacts the bridge when it opens. If you have several projects, choose one in Setup to check its connection. Settings alone never count as a working connection. Connecting is your permission for both agents to coordinate in that folder, so you do not repeat it in each chat. Nobody has to acknowledge messages, and it works the same whichever agent you talk to. The Bridge panel shows who is listening.
 

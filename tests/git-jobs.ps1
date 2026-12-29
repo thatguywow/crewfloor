@@ -63,6 +63,6 @@ try {
   Close-OfficeDiffs
   $resolved = (Resolve-Path -LiteralPath $fixture).Path
   if ($resolved -eq $fixture -and [IO.Path]::GetDirectoryName($resolved) -eq $temp.TrimEnd('\') -and [IO.Path]::GetFileName($resolved) -match '^office-diff-[0-9a-f]{32}$') {
-    Remove-Item -LiteralPath $resolved -Recurse -Force
+    Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Continue # Never hides why the suite stopped.
   }
 }

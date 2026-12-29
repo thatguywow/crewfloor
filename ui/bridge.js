@@ -73,7 +73,7 @@ function taskCard(t,i) {
 
 // Keeps an open panel current. It redraws in place, and only when something visible changed, because agents check in often.
 function livePanel(box,{read,html,wire,every,keepOpen=false}) {
-  let shown='', problem=''; // What went wrong with the last action stays visible until the next one.
+  let shown='', took=0, last=0, reading=false, problem=''; // What went wrong with the last action stays visible until the next one.
   // Leave long text alone while the user is reading it, and everything while an action is running.
   const busy=()=>box.querySelector(keepOpen?'button:disabled':'details[open], button:disabled');
   function draw(r) {
@@ -89,7 +89,10 @@ function livePanel(box,{read,html,wire,every,keepOpen=false}) {
   }
   async function load(quiet=false) {
     if (!quiet) problem='';
-    const r=await read();
+    const began=Date.now();
+    reading=true;
+    const r=await read(quiet);
+    reading=false; last=Date.now(); took=last-began;
     if (r && problem && box.isConnected) $('#reviewNotice').textContent=problem;
     if (r && !(quiet && busy())) draw(r);
     else if (!r && !shown) box.textContent='';
@@ -112,7 +115,8 @@ function livePanel(box,{read,html,wire,every,keepOpen=false}) {
   load();
   const timer=setInterval(()=>{
     if (!box.isConnected || !dialog.open) clearInterval(timer);
-    else if (!document.hidden && !busy()) load(true);
+    // On a busy PC an answer takes longer, so ask less often. Never ask twice at once.
+    else if (!document.hidden && !reading && !busy() && Date.now()-last>=took*4) load(true);
   },every);
   return load;
 }
@@ -136,7 +140,7 @@ const pickedCrew=box=>[...box.querySelectorAll('[data-crew]')].filter(i=>i.check
 // The chosen agents take part, one leads and the others work. An agent that is not chosen is never offered.
 const pairOptions=crew=>[...crew].sort((a,b)=>(b==='claude')-(a==='claude')).map(lead=>[lead,crew.filter(s=>s!==lead)]).filter(([,rest])=>rest.length)
   .map(([lead,rest])=>`<option value="${lead}:${rest.length>1?'all':rest[0]}">${providerName(lead)} leads, ${crewNames(rest)} ${rest.length>1?'work':'works'}</option>`).join('');
-const introText=linked=>linked?'Ready. Each agent listens once you have written to it in this folder. Ask one of them to involve another, or start a task here.'
+const introText=(linked,lead)=>linked?(lead?`Ready. ${providerName(lead)} leads. `:'Ready. ')+'Each agent listens once you have written to it in this folder. Ask one of them to involve another, or start a task here.'
   :'Your agents can share tasks and updates in this folder. One leads, the others work, and the lead reviews it.';
 const wakeNote='This project was connected before idle agents could be woken. Update it once, and Claude Code hears the other agent even after its turn has ended.';
 const standbyText={shared:'during shared work',always:'whenever another agent is around',off:'never'};
@@ -145,17 +149,19 @@ const standbyNote={shared:'',
   off:'Codex reads what is waiting when its turn ends, but nothing wakes it.'};
 // Where a new task goes first, and whether anyone has to do something for it to move.
 function startedText(r) {
+  if (r.lead) return `${providerName(r.lead)} leads now, ${crewNames(r.helpers)} ${r.helpers.length>1?'help':'helps'}. No task needed. Write to ${providerName(r.lead)} when you have one.`;
   const who=providerName(r.worker);
   return r.heard?`Started. ${who} is listening and takes it now.`:`Started. ${who} takes it when its current turn ends. If it is idle, send it any message once.`;
 }
 
-const bridgeRequest=(anchor,cwd,op,fields={})=>panelRequest(anchor,{action:'bridge',cwd,op,...fields});
-async function panelRequest(anchor,body) {
+const bridgeRequest=(anchor,cwd,op,fields={},quiet=false)=>panelRequest(anchor,{action:'bridge',cwd,op,...fields},quiet);
+// A quiet request is the panel's own refresh. It comes again in seconds, so a failure is not the user's concern.
+async function panelRequest(anchor,body,quiet=false) {
   if (demo || sharing || !dialog.open || !anchor?.isConnected) return;
   const r=await cmdRaw(body);
   // A slow response must never act on a different project or a demo panel.
   if (!anchor.isConnected || demo || sharing || !dialog.open) return;
-  $('#reviewNotice').textContent=r.ok?'':r.message||'Crewfloor did not answer. Try again.';
+  if (r.ok || !quiet) $('#reviewNotice').textContent=r.ok?'':r.message||'Crewfloor did not answer. Try again.';
   return r.ok?r:undefined;
 }
 
@@ -187,25 +193,24 @@ function showBridge(cwd) {
     <form id="bridgeStart" hidden><label for="startBrief">What should they work on together? · optional</label>
       <textarea id="startBrief" rows="3" maxlength="6000" placeholder="Goal, files and what done looks like"></textarea>
       <label for="startLead">Who leads and who does the work</label><div class="lead-row"><select id="startLead"></select>
-        <button class="primary">Start</button></div></form>
+        <button class="primary">Start</button></div><p id="startNote" class="fine verified" role="status"></p></form>
     <div id="bridgeBody" aria-live="polite">Loading…</div>`);
   const box=$('#bridgeBody'), form=$('#bridgeStart');
   form.onsubmit=async e=>{
     e.preventDefault();
     const field=$('#startBrief'), button=form.querySelector('button');
-    if (!field.value.trim()) { field.focus(); return; }
-    button.disabled=true;
+    button.disabled=true; $('#startNote').textContent='';
     const r=await bridgeRequest(form,cwd,'start',{...Object.fromEntries($('#startLead').value.split(':').map((s,i)=>[['lead','worker'][i],s])),brief:field.value});
     button.disabled=false;
-    if (r) { field.value=''; load(); toast(startedText(r)); }
+    if (r) { field.value=''; load(); $('#startNote').textContent=startedText(r); }
   };
   const wire=(r,run)=>{
     const tasks=r.tasks||[], linked=isLinked(r);
     // The form is outside the redrawn part, so typing is never lost.
-    form.hidden=!linked; $('#bridgeIntro').textContent=introText(linked);
+    form.hidden=!linked; $('#bridgeIntro').textContent=introText(linked,r.lead);
     const pairs=pairOptions(crewOf(r)), select=$('#startLead');
     if (select.dataset.pairs!==pairs) {
-      const lead=select.value.split(':')[0];
+      const lead=select.value.split(':')[0]||r.lead;
       select.innerHTML=pairs; select.dataset.pairs=pairs;
       const same=[...select.options].find(o=>o.value.startsWith(lead+':'));
       if (lead && same) select.value=same.value;
@@ -257,10 +262,10 @@ function showBridge(cwd) {
       if (d.cancelTask) { const t=pick(d.cancelTask); if (confirm('Cancel this shared task?')) act('cancel',{task:t.id,revision:t.revision},'Task cancelled.'); }
     };
   };
-  const load=livePanel(box,{read:async()=>{
-    const r=await bridgeRequest(box,cwd,'list');
+  const load=livePanel(box,{read:async quiet=>{
+    const r=await bridgeRequest(box,cwd,'list',{},quiet);
     return r && {...r,suggested:suggestCrew(r,[...agents,...projects].map(a=>a.source),openCode)};
-  },html:bridgeHtml,wire,every:4000});
+  },html:r=>`${bridgeHtml(r)}<!--${esc(r.lead||'')}-->`,wire,every:4000}); // A new lead changes the line above, so it counts as a change.
 }
 
 function approveRuns(cwd,t) {

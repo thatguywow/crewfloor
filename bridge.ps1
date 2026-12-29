@@ -20,8 +20,7 @@ function Invoke-ProjectBridge($q) {
     $target=Find-ReminderSession $q.role $q.cwd
     if (!$target) { return @{ok=$false;message='No active session can take this reminder. Open the agent in this folder and ask it to check Crewfloor.'} }
   }
-  # Connecting writes several files and asks Git about them. It must not be stopped halfway on a slow PC.
-  $reply=Invoke-NodeWorker 'bridge.cjs' 'Agent bridge' $request $(if ($op -in 'connect','disconnect') { 10000 } else { $workerLimit })
+  $reply=Invoke-NodeWorker 'bridge.cjs' 'Agent bridge' $request
   if (!$reply.ok) { return @{ok=$false;message=$reply.message} }
   if ($op -eq 'remind') {
     try { Queue-BridgeNotice $target 'A shared task is waiting. Check Crewfloor at your next stopping point.' }
@@ -39,9 +38,10 @@ function Invoke-ProjectBridge($q) {
         $task.recovery | Add-Member canRemind $targets[$role]
       }
     }
-    return @{ok=$true;enabled=$reply.enabled;configured=$reply.configured;seen=$reply.seen;listening=$reply.listening;listeningUntil=$reply.listeningUntil;standby=$reply.standby;crew=@($reply.crew);tasks=$tasks}
+    return @{ok=$true;enabled=$reply.enabled;configured=$reply.configured;seen=$reply.seen;listening=$reply.listening;listeningUntil=$reply.listeningUntil;standby=$reply.standby;crew=@($reply.crew);lead=$reply.lead;tasks=$tasks}
   }
   if ($op -eq 'setup') { return @{ok=$true;codex=$reply.codex;claude=$reply.claude;opencode=$reply.opencode;wake=$reply.wake} }
+  if ($op -eq 'start' -and $reply.lead) { return @{ok=$true;lead=$reply.lead;helpers=@($reply.helpers);heard=$reply.heard} } # Without a task.
   if ($op -eq 'start') { return @{ok=$true;worker=$reply.worker;heard=$reply.heard} }
   if ($op -in 'connect','disconnect') { return @{ok=$true;changed=@($reply.changed);notes=@($reply.notes)} }
   if ($op -eq 'grant') { $bridge.waiting=$true; $bridge.stamp=''; $bridge.next=[DateTime]::MinValue }

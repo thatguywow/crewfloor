@@ -296,7 +296,9 @@ agent(dir,cwd,role,'listen',{until:+ms?Date.now()+Number(ms):0});
   $bridgeSeen[(Get-FolderKey $one)].next=[DateTime]::MinValue
   Check ((Test-Listening $second) -and (Test-Listening $second) -and $workers -eq 1) 'A failed read keeps the last answer without retrying at once'
   Start-Sleep -Milliseconds 4100
-  Check (!(Test-Listening $second) -and $workers -eq 2) 'A kept answer is retried and ends with its row'
+  Check (!(Test-Listening $second) -and $workers -eq 1) 'A kept answer ends with its row, before the next try'
+  $bridgeSeen[(Get-FolderKey $one)].next=[DateTime]::MinValue
+  Check (!(Test-Listening $second) -and $workers -eq 2) 'A failed read is tried again when its time comes'
   $bridgeSeen.Clear()
   Check (!(Test-Listening $second)) 'A store that was never read is not listening'
   ${function:Invoke-NodeWorker}=$countingWorker
@@ -466,6 +468,6 @@ agent(dir,cwd,role,'listen',{until:+ms?Date.now()+Number(ms):0});
 } finally {
   foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name,$savedEnv[$name]) }
   if ((Split-Path $box -Leaf) -match '^CrewfloorStatus-[a-f0-9]{32}$' -and (Test-Path -LiteralPath $box) -and (Resolve-Path -LiteralPath $box).Path -eq $box) {
-    Remove-Item -LiteralPath $box -Recurse -Force
+    Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction Continue # Never hides why the suite stopped.
   }
 }

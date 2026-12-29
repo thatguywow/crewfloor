@@ -20,7 +20,7 @@ try {
   $code=$code.Replace('Join-Path $HOME ','Join-Path $box ').Replace('Join-Path $PSScriptRoot ','Join-Path $root ')
   . ([scriptblock]::Create($code))
   $ErrorActionPreference='Stop'
-  $workerLimit=20000 # A busy PC may answer slowly. That is not what this suite checks.
+  $workerLimit=$pollLimit=20000 # A busy PC may answer slowly. That is not what this suite checks.
   if ($state -ne "$box\.agent-office" -or $claude -ne "$box\claude") { throw 'Fixture not isolated' }
   $node=(Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
   if ((& $node -p "require('os').homedir()") -ne $box) { throw 'MCP server would use the real profile' }

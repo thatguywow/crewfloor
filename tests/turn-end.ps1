@@ -9,7 +9,9 @@ $state=Join-Path $box '.agent-office'
 $asUser=Join-Path $box 'my app'
 $unconnected=Join-Path $box 'my app 2'
 $plain=New-Object Text.UTF8Encoding $false
-$OutputEncoding=$plain
+# Windows PowerShell reads only the global value when the suite is started with & as GitHub does. Otherwise é arrives as ??.
+$savedEncoding=$global:OutputEncoding
+$global:OutputEncoding=$plain
 $saved=@{}
 foreach ($name in 'CREWFLOOR_RUN','CLAUDE_PROJECT_DIR','CLAUDE_CODE_ENTRYPOINT','USERPROFILE') { $saved[$name]=[Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name,$null) }
 $env:USERPROFILE=$box
@@ -111,6 +113,7 @@ if (op==='codex' || op==='claude') agent(dir,cwd,op,'send',{body:'SECRET'}); els
   Check ((Invoke-TestHook 'Stop').reason -match '\d messages?') 'Claude Code is matched by the project it was opened in'
   Write-Host "Passed turn endings in the real hook for $($Only -join ' and ')."
 } finally {
+  $global:OutputEncoding=$savedEncoding
   foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name,$saved[$name]) }
   if ((Split-Path $box -Leaf) -match '^Crewfloor turn end [a-f0-9]{32}$' -and (Test-Path -LiteralPath $box)) { Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction SilentlyContinue }
 }

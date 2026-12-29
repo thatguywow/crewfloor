@@ -165,7 +165,7 @@ function showSetup(cwd='') {
       }
     };
   };
-  const load=livePanel(box,{read:()=>panelRequest(box,{action:'setup',...(cwd?{cwd}:{})}),html:setupHtml,wire,every:6000,keepOpen:true});
+  const load=livePanel(box,{read:quiet=>panelRequest(box,{action:'setup',...(cwd?{cwd}:{})},quiet),html:setupHtml,wire,every:6000,keepOpen:true});
 }
 $('#setup').onclick=()=>showSetup();
 

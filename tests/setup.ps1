@@ -178,8 +178,11 @@ try {
   $s=Send 'setup' @{cwd=$project}
   Check ((@($s.project.bridge.crew) -join ',') -eq 'codex,claude,opencode' -and $s.project.bridge.configured.opencode) 'Setup sees all three'
   Check ((Send 'bridge' @{op='list';cwd=$project}).crew.Count -eq 3 -and (Send 'bridge' @{op='setup';cwd=$project}).opencode -match 'crewfloor\(') 'So does the Bridge panel'
+  $r=Send 'bridge' @{op='start';cwd=$project;lead='codex';worker='all';brief=''}
+  $list=Send 'bridge' @{op='list';cwd=$project}
+  Check ($r.ok -and $r.lead -eq 'codex' -and ($r.helpers -join ',') -eq 'claude,opencode' -and $list.lead -eq 'codex' -and !@($list.tasks).Count) "A lead can be chosen without a task $($r.message)"
   $r=Send 'bridge' @{op='start';cwd=$project;lead='claude';worker='opencode';brief='Fixture'}
-  Check ($r.ok -and $r.worker -eq 'opencode' -and !$r.heard) 'A task can be started for it'
+  Check ($r.ok -and $r.worker -eq 'opencode' -and !$r.heard) "A task can be started for it $($r.message)"
   $task=@((Send 'bridge' @{op='list';cwd=$project}).tasks)[0]
   Check (!(Send 'bridge' @{op='connect';cwd=$project;agents=@('codex','claude')}).ok) 'It cannot leave with an open task'
   Check ((Send 'bridge' @{op='cancel';cwd=$project;task=$task.id;revision=$task.revision}).ok -and (Send 'bridge' @{op='connect';cwd=$project;agents=@('claude','opencode')}).ok -and ![IO.File]::Exists($toml)) 'Codex can leave'
@@ -195,6 +198,6 @@ try {
 } finally {
   foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name,$savedEnv[$name]) }
   if ((Split-Path $box -Leaf) -match '^Crewfloor setup [a-f0-9]{32}$' -and (Test-Path -LiteralPath $box) -and (Resolve-Path -LiteralPath $box).Path -eq $box) {
-    Remove-Item -LiteralPath $box -Recurse -Force
+    Remove-Item -LiteralPath $box -Recurse -Force -ErrorAction Continue # Never hides why the suite stopped.
   }
 }
